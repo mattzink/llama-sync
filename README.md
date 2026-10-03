@@ -52,6 +52,19 @@ object form above. **Install via an explicit `plugins` entry only** —
 don't move the package directory under `.opencode/plugins/` or another
 discovery path, or it will load twice.
 
+**Updating.** `latest` on the registry tracks the newest `main` build,
+but installed copies are not updated automatically: OpenCode checks
+unpinned package plugins for newer versions at startup without
+installing them. To move to the newest build:
+
+```bash
+opencode plugin update llama-sync
+opencode service restart
+```
+
+Pinned entries (e.g. `llama-sync@1.0.42`) are skipped by updates by
+design — change the version in config to move them.
+
 **First boot.** The plugin re-seeds the provider from the inventory it
 stored on its previous run, so the models are present in `/models`
 immediately on restart. On a brand-new install (no stored inventory yet)
