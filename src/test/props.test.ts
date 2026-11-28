@@ -1,26 +1,21 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { sha256Hex } from "../hash.js";
 import {
-  EMPTY_SIGNALS,
   evictAndValidate,
   fetchProps,
-  orderLevels,
   parseProps,
   propsEqual,
-  resolveEffort,
-  shouldProbe,
-  staticEffortLevels,
   type ModelProps,
-  type PropsBase,
   type PropsCache,
 } from "../props.js";
 
 const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
 
-const qwenProps = () => fixture("router-props-loaded.json");
-const qwenBase = (): PropsBase => parseProps(qwenProps())!;
+/** Current-build router fixture: caps on, `reasoning_effort_levels` present. */
+const qwen = (): ModelProps => parseProps(fixture("router-props-loaded.json"))!;
+/** Older-build router fixture: same template, caps on, no levels field. */
+const qwenLegacy = (): ModelProps => parseProps(fixture("router-props-loaded-legacy.json"))!;
 
 function stubFetch(status: number, body: unknown | string): typeof fetch {
   return (vi.fn(async () =>
@@ -30,14 +25,13 @@ function stubFetch(status: number, body: unknown | string): typeof fetch {
 
 describe("parseProps: whitelist projection (Qwen fixture)", () => {
   it("projects exactly the whitelisted fields", () => {
-    const p = qwenBase();
-    expect(Object.keys(p).sort()).toEqual(
-      ["caps", "effort", "hasEnableThinking", "is_sleeping", "modalities", "n_ctx", "templateHash"].sort(),
+    expect(Object.keys(qwen()).sort()).toEqual(
+      ["caps", "effortLevels", "hasEnableThinking", "is_sleeping", "modalities", "n_ctx"].sort(),
     );
   });
 
   it("reads n_ctx, caps, modalities, is_sleeping", () => {
-    const p = qwenBase();
+    const p = qwen();
     expect(p.n_ctx).toBe(160000);
     expect(p.caps).toEqual({
       supports_tools: true,
@@ -54,74 +48,51 @@ describe("parseProps: whitelist projection (Qwen fixture)", () => {
     expect(p.is_sleeping).toBe(false);
   });
 
-  it("computes the template sha256 digest (64-hex, stable)", () => {
-    const p = qwenBase();
-    const template = (qwenProps() as Record<string, string>)["chat_template"]!;
-    expect(p.templateHash).toBe(sha256Hex(template));
-    expect(p.templateHash).toMatch(/^[0-9a-f]{64}$/);
-    // identical fixture → identical digest; different template → different digest
-    expect(qwenBase().templateHash).toBe(p.templateHash);
-    const other = parseProps({ ...(qwenProps() as Record<string, unknown>), chat_template: template + "x" })!;
-    expect(other.templateHash).not.toBe(p.templateHash);
+  it("effortLevels: the service field, in the server's own order", () => {
+    // the fixture mirrors the service: guard ('xhigh','medium','low'), the
+    // 'high' alias collapsing into the xhigh render, minimal/max/none raising
+    expect(qwen().effortLevels).toEqual(["low", "medium", "xhigh"]);
+  });
+
+  it("effortLevels: older builds without the field degrade to none", () => {
+    const p = qwenLegacy();
+    expect(p.caps.supports_reasoning_effort).toBe(true);
+    expect(p.effortLevels).toEqual([]);
+  });
+
+  it("effortLevels: capability off → empty even if the field is present", () => {
+    const p = parseProps({
+      chat_template_caps: { supports_reasoning_effort: false, reasoning_effort_levels: ["low", "medium"] },
+    })!;
+    expect(p.effortLevels).toEqual([]);
+  });
+
+  it("effortLevels: malformed field degrades defensively (order kept, junk dropped)", () => {
+    const base = { chat_template_caps: { supports_reasoning_effort: true } };
+    expect(parseProps({ ...base, chat_template_caps: { ...base.chat_template_caps, reasoning_effort_levels: "low" } })!.effortLevels).toEqual([]);
+    expect(
+      parseProps({ ...base, chat_template_caps: { ...base.chat_template_caps, reasoning_effort_levels: ["medium", 42, "", "medium", "xhigh"] } })!
+        .effortLevels,
+    ).toEqual(["medium", "xhigh"]);
+    expect(parseProps({ ...base, chat_template_caps: { ...base.chat_template_caps, reasoning_effort_levels: [] } })!.effortLevels).toEqual([]);
   });
 
   it("hasEnableThinking reflects the template", () => {
-    const asObj = () => qwenProps() as Record<string, unknown>;
-    expect(qwenBase().hasEnableThinking).toBe(true);
-    expect(parseProps({ ...asObj(), chat_template: "no thinking here" })!.hasEnableThinking).toBe(false);
-    expect(parseProps({ ...asObj(), chat_template: undefined })!.hasEnableThinking).toBe(false);
-  });
-
-  it("extracts the Qwen static candidate signals (guard, default, alias comparison)", () => {
-    const p = qwenBase();
-    expect(p.effort.guard).toEqual(["xhigh", "medium", "low"]);
-    expect(p.effort.defaultLevel).toBe("xhigh");
-    expect(p.effort.comparisons).toEqual(["high"]);
-    // static stand-in = the guard, in vocabulary order
-    expect(staticEffortLevels(p.effort)).toEqual(["low", "medium", "xhigh"]);
-    expect(orderLevels(["xhigh", "medium", "low", "max"])).toEqual(["low", "medium", "xhigh", "max"]);
-  });
-
-  it("degrades to comparison literals when no guard raises", () => {
-    const p = parseProps({
-      default_generation_settings: { n_ctx: 1024 },
-      chat_template_caps: { supports_reasoning_effort: true },
-      chat_template:
-        "{%- if reasoning_effort == 'ultra' %}{%- endif %}{%- if reasoning_effort == 'sane' %}{%- endif %}",
-    })!;
-    expect(p.effort.guard).toEqual([]);
-    expect(p.effort.comparisons).toEqual(["ultra", "sane"]);
-    expect(staticEffortLevels(p.effort)).toEqual(["sane", "ultra"]); // unknowns alphabetical
-  });
-
-  it("a `not in` guard without raise_exception is not the acceptance guard", () => {
-    const p = parseProps({
-      chat_template_caps: { supports_reasoning_effort: true },
-      chat_template:
-        "{%- if reasoning_effort not in ('a','b') %}{%- endif %}{%- if reasoning_effort == 'c' %}{%- endif %}",
-    })!;
-    expect(p.effort.guard).toEqual([]);
-    expect(p.effort.comparisons).toEqual(["c"]);
-  });
-
-  it("supports_reasoning_effort false → empty signals even if the template looks effort-y", () => {
-    const p = parseProps({
-      chat_template_caps: { supports_reasoning_effort: false },
-      chat_template: "reasoning_effort|default('x') not in ('a') raise_exception('boom') == 'b'",
-    })!;
-    expect(p.effort).toEqual(EMPTY_SIGNALS);
-    expect(staticEffortLevels(p.effort)).toEqual([]);
+    const raw = fixture("router-props-loaded.json") as Record<string, unknown>;
+    expect(qwen().hasEnableThinking).toBe(true);
+    expect(parseProps({ ...raw, chat_template: "no thinking here" })!.hasEnableThinking).toBe(false);
+    expect(parseProps({ ...raw, chat_template: undefined })!.hasEnableThinking).toBe(false);
   });
 
   it("hygiene: no chat_template key, no __media__, no marker, no template text in the projection (R7)", () => {
-    const serialized = JSON.stringify(qwenBase());
+    const serialized = JSON.stringify(qwen());
     expect(serialized).not.toContain("chat_template");
     expect(serialized).not.toContain("__media__");
     expect(serialized).not.toContain("MEDIA-MARKER-SENTINEL");
     expect(serialized).not.toContain("abridged fixture"); // template prose
     expect(serialized).not.toContain("Supported types are"); // template error string
     // the full fixture JSON does contain them — the parse boundary is what drops them
-    const raw = JSON.stringify(qwenProps());
+    const raw = JSON.stringify(fixture("router-props-loaded.json"));
     expect(raw).toContain("__media__");
   });
 });
@@ -140,8 +111,8 @@ describe("parseProps: defensive parsing", () => {
     expect(p!.is_sleeping).toBe(false);
     expect(p!.modalities).toEqual({ vision: false, video: false, audio: false });
     expect(p!.caps.supports_tools).toBe(false);
-    expect(p!.templateHash).toBe(sha256Hex(""));
-    expect(p!.effort).toEqual(EMPTY_SIGNALS);
+    expect(p!.hasEnableThinking).toBe(false);
+    expect(p!.effortLevels).toEqual([]);
   });
 
   it("bad sub-objects degrade field by field", () => {
@@ -156,15 +127,16 @@ describe("parseProps: defensive parsing", () => {
     expect(p.modalities).toEqual({ vision: false, video: false, audio: false });
     expect(p.is_sleeping).toBe(false);
     expect(p.hasEnableThinking).toBe(false);
-    expect(p.templateHash).toBe(sha256Hex(""));
+    expect(p.effortLevels).toEqual([]);
   });
 });
 
 describe("fetchProps (injected fetch)", () => {
   it("200 + valid body → projection", async () => {
-    const res = await fetchProps("http://x/props", {}, 1000, stubFetch(200, qwenProps()));
+    const res = await fetchProps("http://x/props", {}, 1000, stubFetch(200, fixture("router-props-loaded.json")));
     expect(res.error).toBeNull();
     expect(res.props!.n_ctx).toBe(160000);
+    expect(res.props!.effortLevels).toEqual(["low", "medium", "xhigh"]);
   });
 
   it("error body → bounded `HTTP <status>: <error.message>` ", async () => {
@@ -204,13 +176,14 @@ describe("plain-server props (universal shape)", () => {
   it("projects to the identical shape (is_sleeping false)", () => {
     const p = parseProps(fixture("plain-props.json"))!;
     expect(Object.keys(p).sort()).toEqual(
-      ["caps", "effort", "hasEnableThinking", "is_sleeping", "modalities", "n_ctx", "templateHash"].sort(),
+      ["caps", "effortLevels", "hasEnableThinking", "is_sleeping", "modalities", "n_ctx"].sort(),
     );
     expect(p.n_ctx).toBe(4096);
     expect(p.is_sleeping).toBe(false);
     expect(p.modalities).toEqual({ vision: false, video: false, audio: false });
     expect(p.hasEnableThinking).toBe(false);
-    expect(p.effort).toEqual(EMPTY_SIGNALS);
+    expect(p.caps.supports_reasoning_effort).toBe(false);
+    expect(p.effortLevels).toEqual([]);
   });
 
   it("is_sleeping true flips only that field", () => {
@@ -227,118 +200,9 @@ describe("plain-server props (universal shape)", () => {
 // Pure props-cache helpers
 // ---------------------------------------------------------------------------
 
-function makeBase(over: Partial<PropsBase> = {}): PropsBase {
-  return { ...qwenBase(), ...over };
-}
-
-function cachedProbe(sameDigest: boolean): ModelProps {
-  const b = qwenBase();
-  return {
-    ...b,
-    templateHash: sameDigest ? b.templateHash : "0".repeat(64),
-    effortLevels: ["low", "medium", "xhigh"],
-    effortSource: "probe",
-  };
-}
-
-function cachedStatic(sameDigest: boolean, unsupported = false): ModelProps {
-  const b = qwenBase();
-  return {
-    ...b,
-    templateHash: sameDigest ? b.templateHash : "0".repeat(64),
-    effortLevels: ["low", "medium", "xhigh"],
-    effortSource: "static",
-    ...(unsupported ? { probeUnsupported: true } : {}),
-  };
-}
-
-describe("shouldProbe", () => {
-  const base = qwenBase();
-  it("no cache entry → probe", () => {
-    expect(shouldProbe(base, undefined, true)).toBe(true);
-  });
-
-  it("digest unchanged + probe-derived → no re-probe", () => {
-    expect(shouldProbe(base, cachedProbe(true), true)).toBe(false);
-  });
-
-  it("digest unchanged + static stand-in (no unsupported flag) → re-probe", () => {
-    expect(shouldProbe(base, cachedStatic(true), true)).toBe(true);
-  });
-
-  it("digest unchanged + static + probeUnsupported → never re-probe", () => {
-    expect(shouldProbe(base, cachedStatic(true, true), true)).toBe(false);
-  });
-
-  it("digest changed → probe (even over a probe-derived entry)", () => {
-    expect(shouldProbe(base, cachedProbe(false), true)).toBe(true);
-    expect(shouldProbe(base, cachedStatic(false, true), true)).toBe(true);
-  });
-
-  it("probe gate: sleeping → no probe; cap off → no probe; option off → no probe", () => {
-    expect(shouldProbe(makeBase({ is_sleeping: true }), undefined, true)).toBe(false);
-    expect(
-      shouldProbe(makeBase({ caps: { ...base.caps, supports_reasoning_effort: false } }), undefined, true),
-    ).toBe(false);
-    expect(shouldProbe(base, undefined, false)).toBe(false);
-  });
-});
-
-describe("resolveEffort", () => {
-  const base = qwenBase();
-
-  it("probe success → probe-derived levels", () => {
-    expect(resolveEffort(base, undefined, { kind: "success", levels: ["low", "medium", "xhigh"] })).toEqual({
-      effortLevels: ["low", "medium", "xhigh"],
-      effortSource: "probe",
-    });
-  });
-
-  it("probe 404/405 → static stand-in + probeUnsupported flag", () => {
-    expect(resolveEffort(base, undefined, { kind: "unsupported" })).toEqual({
-      effortLevels: ["low", "medium", "xhigh"], // static guard set
-      effortSource: "static",
-      probeUnsupported: true,
-    });
-  });
-
-  it("transient failure reuses a consistent probe-derived cache entry", () => {
-    expect(resolveEffort(base, cachedProbe(true), { kind: "failed" })).toEqual({
-      effortLevels: ["low", "medium", "xhigh"],
-      effortSource: "probe",
-    });
-  });
-
-  it("transient failure reuses a consistent static+unsupported entry", () => {
-    expect(resolveEffort(base, cachedStatic(true, true), { kind: "failed" })).toEqual({
-      effortLevels: ["low", "medium", "xhigh"],
-      effortSource: "static",
-      probeUnsupported: true,
-    });
-  });
-
-  it("probe gated/skipped (null outcome) reuses cache when consistent", () => {
-    expect(resolveEffort(base, cachedProbe(true), null).effortSource).toBe("probe");
-  });
-
-  it("failure with a changed digest falls back to static for the NEW digest", () => {
-    expect(resolveEffort(base, cachedProbe(false), { kind: "failed" })).toEqual({
-      effortLevels: ["low", "medium", "xhigh"],
-      effortSource: "static",
-    });
-  });
-
-  it("no cache + no probe → static guard set", () => {
-    expect(resolveEffort(base, undefined, null)).toEqual({
-      effortLevels: ["low", "medium", "xhigh"],
-      effortSource: "static",
-    });
-  });
-});
-
 describe("propsEqual / cache merge hygiene", () => {
   it("ignores the `at` timestamp, compares content", () => {
-    const a: ModelProps = { ...qwenBase(), effortLevels: ["low"], effortSource: "static" };
+    const a: ModelProps = { ...qwen(), effortLevels: ["low"] };
     expect(propsEqual(a, { ...a })).toBe(true);
     expect(propsEqual(a, { ...a, n_ctx: 999999 })).toBe(false);
     expect(propsEqual(a, { ...a, effortLevels: ["high"] })).toBe(false);
@@ -346,7 +210,7 @@ describe("propsEqual / cache merge hygiene", () => {
 
   it("a serialized cache holds only whitelisted scalars (R7 holds for storage too)", () => {
     const cache: PropsCache = {
-      "qwen3.8-27b-q5xl-dflash2": { at: 1234, props: { ...qwenBase(), effortLevels: ["low", "medium", "xhigh"], effortSource: "probe" } },
+      "qwen3.8-27b-q5xl-dflash2": { at: 1234, props: qwen() },
     };
     const serialized = JSON.stringify(cache);
     expect(serialized).not.toContain("chat_template");
@@ -360,7 +224,7 @@ describe("propsEqual / cache merge hygiene", () => {
 describe("evictAndValidate", () => {
   const entry = (n_ctx: number | null): { at: number; props: ModelProps } => ({
     at: 1,
-    props: { ...qwenBase(), n_ctx, effortLevels: [], effortSource: "static" },
+    props: { ...qwen(), n_ctx, effortLevels: [] },
   });
 
   it("keeps entries whose id is live and whose n_ctx matches --ctx-size", () => {

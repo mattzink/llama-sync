@@ -24,10 +24,11 @@ while the service changes.
   capabilities, and variants live in versioned plugin options
   (`overrides` / `aliases` / `defaults`), not the global config.
 - **Template-derived model knowledge** — per-model capability flags,
-  context limits, modalities, and thinking/reasoning **variants** are
-  derived from the model's chat template (via `GET /props` and a
-  one-time no-inference render probe), so a model that supports
-  `reasoning_effort` gets a variant per level it actually maps.
+  context limits, modalities, and thinking/reasoning **variants** come
+  from `GET /props`, so a model whose chat template supports
+  `reasoning_effort` gets a variant per level the service reports it
+  maps (the structured fields, b11944 and later — older builds simply
+  get no effort variants).
 - **Read-only, non-blanking** — the plugin never causes a model to load
   and never publishes an empty list on a failed fetch; a service outage
   keeps showing the last known inventory, and the plugin never takes the
@@ -50,6 +51,9 @@ request.
   serves `GET /props` with `chat_template_caps` and the `/models`
   `data[]` list (all recent builds); without the caps object it degrades
   cleanly (no auto-variants, tools capability falls to the default).
+  Effort variants additionally need the structured
+  `reasoning_effort_levels` field added in b11944 — on older builds the
+  plugin runs unchanged and simply emits no effort variants.
 - Node + pnpm (via [mise](https://mise.jdx.dev)) for **development
   only**.
 
@@ -130,7 +134,7 @@ important ones:
 | `providerID` | `"llamacpp"` | Provider key in `opencode.jsonc` whose inventory is managed; also the entry the plugin reads `settings.baseURL` from |
 | `sse` / `refreshMs` | `true` / `30000` | The trigger pair: with SSE active, router events drive refreshes and the poll is the safety net that bounds staleness; on plain servers (or `sse: false`) the poll is the sole trigger |
 | `includeUnloaded` / `disableUnloaded` | `true` / `false` | Policy for router presets with `status.value === "unloaded"`: selectable (a service with on-demand loading can serve them), visible-but-disabled, or hidden. Inert on plain single-instance servers |
-| `autoVariants` / `effortProbe` | `true` / `true` | Derive thinking/reasoning variants from the chat template — with a one-time `POST /apply-template` render probe (no inference) so the variants reflect what the template *actually* maps; `variantReasoningEfforts` restricts the emitted set, `noThinkVariant` adds `no-think` |
+| `autoVariants` | `true` | Derive thinking/reasoning variants from `GET /props` — one effort variant per level the service reports (`reasoning_effort_levels`, b11944 and later) plus `no-think` when the template supports `enable_thinking`; `variantReasoningEfforts` restricts the emitted set, `noThinkVariant` toggles `no-think` |
 | `propsForUnloaded` | `"never"` | `"never"` keeps the plugin read-only (props only for running models). `"autoload"` also fetches props for unloaded models — the router loads them on demand, which can LRU-evict the active model at `max_instances: 1`. Use only knowingly |
 | `propsCache` | `true` | Persist the last-known per-model projection (whitelisted scalars only) so an unloaded model keeps its previously derived values; fresh props always win |
 | `overrides` / `aliases` / `defaults` | `{}` / `{}` | Per-model overrides (keyed by model id), extra catalog entries aliasing a discovered model, and the fallback values — see [`options.example.jsonc`](options.example.jsonc) |
@@ -148,13 +152,13 @@ the model's raw Jinja `chat_template`. Some templates embed
 media-placeholder tags (`__media__`) that look like multimodal media
 references to the model — letting the template text reach storage,
 logs, or an LLM context can poison agent turns. This plugin reads the
-template *in place* for a few bounded signals (SHA-256 digest,
-`enable_thinking` presence, static reasoning-effort candidates) and
-discards it: no template text ever survives the parse boundary into
-storage, the inventory, logs, or error messages. The same applies when
-you probe the service yourself — filter the response (e.g. a jq
-whitelist) so the ~10 KB template never enters your conversation
-context.
+template *in place* for one bounded signal (`enable_thinking`
+presence), takes the effort levels from the structured capability
+fields instead, and discards the template: no template text ever
+survives the parse boundary into storage, the inventory, logs, or error
+messages. The same applies when you probe the service yourself — filter
+the response (e.g. a jq whitelist) so the ~10 KB template never enters
+your conversation context.
 
 **Change notification.** Routers broadcast model changes on
 `GET /models/sse` (no keepalive, no history). The stream is treated as a
@@ -198,14 +202,16 @@ pnpm test           # pure modules only — no opencode runtime, network, or fil
 ```
 
 Live verification (the real plugin in an isolated opencode service
-against the router and a local mock router) is manual —
+against the router and a mock router) is manual, driven by
+`scripts/e2e-oc-server.mjs` — start/reuse/stop/wipe the isolated
+scratch in `--provider <id>=<baseURL>` or `--mock` mode —
 [`docs/testing.md`](docs/testing.md) §3.
 
 Source layout: `src/discover.ts` (models list), `src/props.ts`
-(whitelist props parse + cache helpers), `src/probe.ts` (render probe),
-`src/sse.ts` (frame parser, coalescing scheduler, backoff), `src/map.ts`
-(inventory construction), `src/options.ts`, `src/hash.ts`,
-`src/index.ts` (the only module that touches `ctx` — lifecycle wiring).
+(whitelist props parse + cache helpers), `src/sse.ts` (frame parser,
+coalescing scheduler, backoff), `src/map.ts` (inventory construction),
+`src/options.ts`, `src/hash.ts`, `src/index.ts` (the only module that
+touches `ctx` — lifecycle wiring).
 The module-by-module picture is in
 [`docs/design.md`](docs/design.md) §2. Tests live in `src/test/` with
 JSON fixtures (`src/test/fixtures/`).

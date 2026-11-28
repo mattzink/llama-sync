@@ -32,12 +32,12 @@
   // Fetch timeout for the models list and every props call.
   // "timeoutMs": 5000,
 
-  // Variant derivation.
+  // Variant derivation. Effort variants come from the service's own
+  // structured field (chat_template_caps.reasoning_effort_levels,
+  // b11944 and later); builds without it get no effort variants.
   // "autoVariants": true,
-  // "variantReasoningEfforts": ["low", "medium", "xhigh"],  // null = all template-found levels
+  // "variantReasoningEfforts": ["low", "medium", "xhigh"],  // null = all service-reported levels
   // "noThinkVariant": true,
-  // One-time POST /apply-template render probe per template digest.
-  // "effortProbe": true,
 
   // Applied to every discovered model (modalities/variants come from the
   // endpoints, not here).

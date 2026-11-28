@@ -27,25 +27,20 @@ import {
   isRecord,
   type ModelEntry,
 } from "./discover.js";
-import { canonicalHash, type HashableModel } from "./hash.js";
+import { canonicalHash } from "./hash.js";
 import {
   buildInventory,
   selectProps,
   type DeriveContext,
 } from "./map.js";
-import { BUILTIN_OPTIONS, resolveOptions, type Options } from "./options.js";
+import { resolveOptions, type Options } from "./options.js";
 import {
   evictAndValidate,
   fetchProps,
   propsEqual,
-  resolveEffort,
-  shouldProbe,
   type ModelProps,
-  type PropsBase,
   type PropsCache,
-  type ProbeOutcome,
 } from "./props.js";
-import { probeCandidateLevels, runEffortProbe } from "./probe.js";
 import {
   backoffDelay,
   connectOutcome,
@@ -66,9 +61,8 @@ function joinUrl(base: string, path: string): string {
 }
 
 /**
- * llama.cpp registers /props, POST /apply-template and /models/sse at the
- * server root; a baseURL configured with a trailing /v1 must be stripped for
- * those endpoints.
+ * llama.cpp registers /props and /models/sse at the server root; a baseURL
+ * configured with a trailing /v1 must be stripped for those endpoints.
  */
 function rootUrl(base: string): string {
   return base.replace(/\/v1\/?$/, "").replace(/\/+$/, "");
@@ -229,7 +223,6 @@ export default Plugin.define({
         // 2. props for eligible entries (concurrency 2)
         const root = rootUrl(prov.baseURL);
         const persisted: PropsCache = opts.propsCache ? await loadPropsCache(ctx, warn) : {};
-        const freshBase = new Map<string, PropsBase>();
         const freshProps = new Map<string, ModelProps>();
         const calls: { entry: ModelEntry; url: string }[] = [];
         for (const e of fetched) {
@@ -243,49 +236,11 @@ export default Plugin.define({
         }
         await runPool(calls, 2, async (c) => {
           const res = await fetchProps(c.url, prov.headers, opts.timeoutMs);
-          if (res.props) freshBase.set(c.entry.id, res.props);
+          if (res.props) freshProps.set(c.entry.id, res.props);
           else warn(`props for "${c.entry.id}": ${res.error}`);
         });
 
-        // 3. effort resolution: probe where due, bounded
-        //    concurrency 2 like the props fetches
-        const probeUrl = joinUrl(root, "/apply-template");
-        const freshIds: ModelEntry[] = [];
-        const toProbe: ModelEntry[] = [];
-        for (const e of fetched) {
-          const base = freshBase.get(e.id);
-          if (!base) continue;
-          freshIds.push(e);
-          if (shouldProbe(base, persisted[e.id]?.props, opts.effortProbe)) toProbe.push(e);
-        }
-        const probeOutcomes = new Map<string, ProbeOutcome>();
-        await runPool(toProbe, 2, async (e) => {
-          const base = freshBase.get(e.id)!;
-          const result = await runEffortProbe({
-            url: probeUrl,
-            headers: prov.headers,
-            modelId: e.id,
-            levels: probeCandidateLevels(base.effort),
-            signals: base.effort,
-            timeoutMs: opts.timeoutMs,
-          });
-          probeOutcomes.set(
-            e.id,
-            result.status === "success"
-              ? { kind: "success", levels: result.emitted }
-              : result.status === "unsupported"
-                ? { kind: "unsupported" }
-                : { kind: "failed" },
-          );
-        });
-        for (const e of freshIds) {
-          const base = freshBase.get(e.id)!;
-          const cached = persisted[e.id]?.props;
-          const outcome = shouldProbe(base, cached, opts.effortProbe) ? (probeOutcomes.get(e.id) ?? null) : null;
-          freshProps.set(e.id, { ...base, ...resolveEffort(base, cached, outcome) });
-        }
-
-        // 4. props cache: write fresh, then evict/validate
+        // 3. props cache: write fresh, then evict/validate
         let dirty = false;
         const now = Date.now();
         for (const [id, props] of freshProps) {
@@ -308,7 +263,7 @@ export default Plugin.define({
           }
         }
 
-        // 5. map + publish on change only
+        // 4. map + publish on change only
         const propsFor = new Map<string, ModelProps>();
         for (const e of fetched) {
           const p = selectProps(e.id, freshProps, cache);

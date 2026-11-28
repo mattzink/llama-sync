@@ -29,17 +29,14 @@ function opts(over: Partial<Options> = {}): Options {
   return { ...BUILTIN_OPTIONS, providerID: "gpuz", ...over };
 }
 
-/** Qwen props as the plugin would hold them after a successful probe. */
-const qwenProps = (): ModelProps => {
-  const base = parseProps(fixture("router-props-loaded.json"))!;
-  return { ...base, effortLevels: ["low", "medium", "xhigh"], effortSource: "probe" };
-};
+/** Qwen props, current build: the service reports its effort levels. */
+const qwenProps = (): ModelProps => parseProps(fixture("router-props-loaded.json"))!;
+
+/** Qwen props, older build: same template, no levels field → no effort variants. */
+const qwenLegacyProps = (): ModelProps => parseProps(fixture("router-props-loaded-legacy.json"))!;
 
 /** Plain (text-only) props with no effort support. */
-const plainProps = (): ModelProps => {
-  const base = parseProps(fixture("plain-props.json"))!;
-  return { ...base, effortLevels: [], effortSource: "static" };
-};
+const plainProps = (): ModelProps => parseProps(fixture("plain-props.json"))!;
 
 function entry(id: string, over: Partial<ModelEntry> = {}): ModelEntry {
   return { id, aliases: [], tags: [], created: 1790803842, ...over };
@@ -237,6 +234,15 @@ describe("variant derivation", () => {
   it("supports_reasoning_effort false → effort suppressed, no-think still emitted", () => {
     const p2 = { ...p, caps: { ...p.caps, supports_reasoning_effort: false } };
     expect(deriveVariants(p2, opts())).toEqual([
+      { id: "no-think", settings: { chat_template_kwargs: { enable_thinking: false } } },
+    ]);
+  });
+
+  it("older builds without the levels field → no effort variants, no-think remains", () => {
+    const p3 = qwenLegacyProps();
+    expect(p3.caps.supports_reasoning_effort).toBe(true);
+    expect(p3.effortLevels).toEqual([]);
+    expect(deriveVariants(p3, opts())).toEqual([
       { id: "no-think", settings: { chat_template_kwargs: { enable_thinking: false } } },
     ]);
   });

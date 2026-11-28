@@ -20,7 +20,9 @@ and the live-verification harness, see
 Endpoint and plugin-API facts are stated against llama.cpp **b11277**
 (commit `eae11d221`) and the pinned
 [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin)
-`^2.0.20` type definitions.
+`^2.0.20` type definitions; where a fact depends on a newer build, the
+build is named (the structured reasoning-effort fields are stated
+against the b11944 line that added them).
 
 ---
 
@@ -36,67 +38,76 @@ plain-server fixtures (testing.md §1) instead; running them live would
 close the gap between designed behavior and observed behavior for the
 failure paths:
 
-- **Outage** (checklist 7): stop the service → the model listing must
+- **Outage** (checklist 1): stop the service → the model listing must
   keep showing the last-good inventory (no blanking, one warn per poll —
   design.md §8/§9.1). Blocker: stopping the verification service
   interrupts live work on it — it needs a deliberate window and the
   user's go-ahead (testing.md §3.4).
-- **Recovery** (checklist 8): restart the service → the inventory
+- **Recovery** (checklist 2): restart the service → the inventory
   reconciles on the next event/poll (design.md §5). Blocker: same as
   above.
-- **Load-state flips + props cache** (checklist 10): load an unloaded
+- **Load-state flips + props cache** (checklist 3): load an unloaded
   preset (derived variants appear within one poll, cache seeds), let it
   sleep (props stay fresh), force-unload it (variants persist from the
   cache, no revert), remove the preset (entry gone, cache entry evicted)
   — the full §6.4 lifecycle observed live. Blocker: force-unloading and
   removing presets on the verification router is destructive to the
   running service.
-- **Plain single-instance server** (checklist 11): a local
+- **Plain single-instance server** (checklist 4): a local
   `llama-server -m <small.gguf>` (no router) behind a scratch provider
   entry — one model with props-derived capabilities and variants,
   `limit.context` from props `n_ctx`, no 400s, and sleep behavior with
-  cached props (design.md §3.5). Blocker: it needs a local
+  cached props (design.md §3.4). Blocker: it needs a local
   `llama-server` binary and a small GGUF model; the path is exercised
-  instead by the plain fixtures in the unit suites and the §3.5
+  instead by the plain fixtures in the unit suites and the §3.4
   source-verified matrix.
 
 The harness and the exact steps for each item are in testing.md §3;
 nothing in the plugin code blocks on these items.
 
-### 1.2 Upstream: a structured reasoning-effort field (llama.cpp)
-
-The two-stage effort derivation (design.md §6.2) — static template
-pattern reads plus a one-time no-inference render probe — exists because
-llama.cpp exposes **no structured field** for which `reasoning_effort`
-levels a chat template actually maps, and literal presence in the jinja
-is not support (deprecated aliases, `raise_exception` guards). A
-structured field on `GET /props` or `GET /models` (the supported level
-set, and the default) would let the plugin drop the probe, the static
-extraction, and the `effortSource`/`probeUnsupported` bookkeeping in one
-stroke, and would remove the probe's wake-gating complication entirely.
-
-Blocker: no such field in b11277; the template remains the only source
-of truth. If llama.cpp ships one, this is a simplification, not a
-behavior change.
-
-### 1.3 Upstream: OpenCode-native llama.cpp discovery
+### 1.2 Upstream: OpenCode-native llama.cpp discovery
 
 The plugin's premise is that OpenCode's built-in model discovery covers
 only Ollama, LM Studio, and vLLM (design.md §1), so llama.cpp needs the
-custom-provider recipe with a plugin. If OpenCode adds native llama.cpp
-discovery (a built-in router/`llama-server` provider), the inventory
-role of this plugin shrinks to what the built-in does not offer:
-versioned per-model overrides, aliases, and the template-derived
-variants. No action today — watch the OpenCode provider docs.
+custom-provider recipe with a plugin. Source-verified against the
+OpenCode source: those built-ins are internal provider plugins on a
+shared local-provider factory — one fixed provider ID per runtime, a
+default local origin, a background poll (30-second default) with
+last-good-on-failure inventory semantics, and a flat per-model mapping
+surface (id, name, family, tools, vision, context limit). The factory
+offers no variants, no aliases, no enabled policy, no persisted
+per-model state, and no event stream — its discovery callback has no
+plugin context, so a persistent connection does not fit the pattern.
 
-### 1.4 One entry managing several providers
+If OpenCode adds a native llama.cpp provider, the minimal form (the
+model list plus context and capability limits) is a small addition in
+the factory idiom, and the structured effort fields (design.md §6.2)
+make even the variant mapping a direct read on builds that carry them. A native
+implementation must handle two llama.cpp-specific hazards deliberately:
+a props call with `autoload` unset or true triggers a router load —
+LRU-evicting the active model at `max_instances: 1` (design.md §3.2) —
+and the `chat_template` in the props response is an LLM-context hazard
+that must not survive the parse boundary (design.md §3.2).
 
-Today one plugin entry manages exactly one `providerID`; managing two
-llama.cpp providers takes two `plugins` entries with different options
-(each with its own props cache and inventory row). A `providerIDs: []`
-form would tidy multi-service machines. Blocker: no current machine has
-two of them — the repeated-entry form works and the option surface stays
-flat; revisit if a real deployment asks for it.
+What remains plugin-specific after native support: the persisted props
+cache that keeps derived values on unloaded models across restarts
+(design.md §8), the router's SSE-driven refresh between polls
+(design.md §3.3), versioned per-model options instead of the global
+config (design.md §7), and an arbitrary provider ID (a native provider
+is pinned to one). No action today — watch the OpenCode provider docs.
+
+### 1.3 One entry managing several providers
+
+Today one plugin entry manages exactly one `providerID`. The obvious
+multi-provider form — two `plugins` entries of the same package with
+different options — does not work: the supervisor collapses
+same-package entries to the last one (design.md §9.2), so a second
+provider with the same package is silently ineffective. A working
+second entry today needs a distinct package target (a renamed or copied
+package), which is awkward. A `providerIDs: []` option would tidy
+multi-service machines without any of that. Blocker: no current machine
+has two of them and the option surface stays flat; revisit if a real
+deployment asks for it.
 
 ## 2. Items awaiting a decision
 

@@ -52,7 +52,6 @@ export interface Options {
   autoVariants: boolean;
   variantReasoningEfforts: string[] | null;
   noThinkVariant: boolean;
-  effortProbe: boolean;
   defaults: ModelDefaults;
   overrides: Record<string, ModelOverride>;
   aliases: Record<string, AliasSpec>;
@@ -72,7 +71,6 @@ export const BUILTIN_OPTIONS: Options = {
   autoVariants: true,
   variantReasoningEfforts: null,
   noThinkVariant: true,
-  effortProbe: true,
   defaults: {
     limit: { context: 160000, output: 32768 },
     capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -334,7 +332,6 @@ export function resolveOptions(
     autoVariants: pick("autoVariants", isBool, BUILTIN_OPTIONS.autoVariants),
     variantReasoningEfforts,
     noThinkVariant: pick("noThinkVariant", isBool, BUILTIN_OPTIONS.noThinkVariant),
-    effortProbe: pick("effortProbe", isBool, BUILTIN_OPTIONS.effortProbe),
     defaults: resolveDefaults(file["defaults"], ctx["defaults"]),
     overrides: resolveOverrides(file["overrides"], ctx["overrides"]),
     aliases: resolveAliases(file["aliases"], ctx["aliases"]),

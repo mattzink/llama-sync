@@ -32,11 +32,13 @@
     "supports_preserve_reasoning": true,
     "supports_system_role": true,
     "supports_string_content": true,
-    "supports_typed_content": true
+    "supports_typed_content": true,
+    "reasoning_effort_levels": ["low", "medium", "xhigh"],
+    "reasoning_effort_rejected": ["minimal", "max"]
   },
   "bos_token": "fixture-bos",
   "eos_token": "fixture-eos",
-  "build_info": "llama.cpp b11277 (fixture)",
+  "build_info": "llama.cpp b12808 (fixture)",
   "is_sleeping": false,
   "endpoint_slots": true,
   "endpoint_props": false,

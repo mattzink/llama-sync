@@ -9,7 +9,7 @@ Single-package TypeScript plugin for **opencode v2** that keeps a
 by a llama.cpp service (router or plain single-instance
 `llama-server`). **No build step** — `package.json` `exports` point at
 `./src/index.ts` and opencode (Bun runtime) loads the TS source directly;
-pure, dependency-injected modules (`discover.ts`, `props.ts`, `probe.ts`,
+pure, dependency-injected modules (`discover.ts`, `props.ts`,
 `sse.ts`, `map.ts`, `options.ts`, `hash.ts`) unit-tested with Vitest
 without an opencode runtime. `src/index.ts` is the only module that
 touches `ctx` — it owns
@@ -74,12 +74,12 @@ work: `docs/futures.md`; testing: `docs/testing.md`).
 - **`chat_template` hygiene invariant (design §3.2)**: the `/props`
   `chat_template` (and `media_marker`) is an LLM-context hazard. Only
   the whitelisted projection may survive the parse boundary — bounded
-  signals plus the sha256 digest. Never store, log, or return template
-  text anywhere, including error messages (probe/props failure bodies
-  embed jinja source snippets and are reduced to
+  signals (the capability booleans, the modalities, the bounded
+  effort-level name set). Never store, log, or return template text
+  anywhere, including error messages (failure responses are reduced to
   `HTTP <status>: <error.message>`). The unit tests pin this against a
   fixture containing `__media__` — keep them green.
-- **SSE is a change detector, never a data source** (design §3.4):
+- **SSE is a change detector, never a data source** (design §3.3):
   events and (re)connects trigger the standard full refresh; the event
   payload is never used as data.
 - **ESM imports require `.js` extensions**: all internal imports use the
@@ -134,8 +134,9 @@ work: `docs/futures.md`; testing: `docs/testing.md`).
   futures.md §1.1).
 - Live verification runs on the **scratch instance** under the scratch
   root (testing.md §3.1; location in `docs/local.md` if present) —
-  never on the daily service. The scratch instance may be started,
-  reloaded, and killed freely.
+  never on the daily service. The scratch is managed by
+  `scripts/e2e-oc-server.mjs` and may be started, reloaded, and killed
+  freely.
 - Scratch state goes under `/tmp/`, never in tracked directories.
 
 ### Local environment (git-ignored)
@@ -162,8 +163,11 @@ work: `docs/futures.md`; testing: `docs/testing.md`).
   plugin performs no model load/unload control (no
   `POST /models/load` / `POST /models/unload`).
 - **One entry = one provider**: one plugin entry manages exactly one
-  `providerID`; multi-provider setups take multiple `plugins` entries
-  (futures.md §1.4).
+  `providerID`. Multi-provider setups nominally take multiple `plugins`
+  entries, but the opencode supervisor collapses same-package entries to
+  the last one (design §9.2) — a second provider with the same package
+  is silently ineffective, so a real second entry needs a distinct
+  package target (futures.md §1.3).
 
 ### Documentation updates
 
@@ -220,8 +224,9 @@ work: `docs/futures.md`; testing: `docs/testing.md`).
   causes, never complete a task with failing tests.
 - Changes that alter live behavior (refresh loop, SSE connection,
   props handling, mapping, options surface) should be verified against
-  the verification service via the scratch instance (testing.md §3)
-  before asking the user to push.
+  the verification service via the scratch instance
+  (`scripts/e2e-oc-server.mjs`, testing.md §3) before asking the user
+  to push.
 
 ### API validation
 

@@ -32,8 +32,11 @@ plugin is the correct mechanism for llama.cpp.
 the builds that serve `GET /props` including `chat_template_caps`) in
 either mode — **router mode** (multiple presets, each a child
 `llama-server` process) or **plain single-instance `llama-server`** (one
-model, no `status` enrichment). The compatibility matrix and the fallback
-chain for every router-only field are in [§3.5](#35-router-vs-plain-single-instance).
+model, no `status` enrichment). Effort variants derive from the
+structured reasoning-effort fields added in **b11944** (§3.2); on builds
+before that the plugin runs unchanged and simply emits no effort
+variants. The compatibility matrix and the fallback chain for every
+router-only field are in [§3.4](#34-router-vs-plain-single-instance).
 
 What OpenCode gets:
 
@@ -49,10 +52,9 @@ What OpenCode gets:
   global config.
 - **Template-derived model knowledge** — per-model capability flags,
   context limit, modalities, and thinking/reasoning variants are derived
-  from `GET /props` (and, once per template, a no-inference render
-  probe), and the last-known projection is **persisted** so a model that
-  is currently unloaded still carries its previously derived values
-  ([§8](#8-persistence-and-change-detection)).
+  from `GET /props`, and the last-known projection is **persisted** so a
+  model that is currently unloaded still carries its previously derived
+  values ([§8](#8-persistence-and-change-detection)).
 
 The plugin is **read-only by default**: it never causes a model to load
 (props are fetched only for `loaded`/`sleeping` models, always with
@@ -63,7 +65,8 @@ every failure mode.
 **Non-goals:** no model load/unload control (no `POST /models/load` /
 `POST /models/unload`); no multi-service configuration in one plugin entry
 (one entry manages one `providerID`; a second provider takes a second
-`plugins` entry); no auth of its own (the plugin's own requests reuse the
+`plugins` entry — but same-package entries collapse, §9.2); no auth of
+its own (the plugin's own requests reuse the
 provider entry's top-level `headers` when present,
 [§7.1](#71-the-service-url-is-not-an-option)); no TUI extension; no V1
 compatibility; no changes to the provider's chat runtime or package — the
@@ -98,16 +101,17 @@ llama-sync/
 ├── .github/workflows/
 │   ├── ci.yml                  # typecheck + unit tests on push/PR
 │   └── publish.yml             # npm publish on push to main (trusted publishing)
+├── scripts/
+│   └── e2e-oc-server.mjs       # live-verification scratch lifecycle:
+│                               #   start/reuse/stop/wipe the isolated
+│                               #   opencode instance (testing.md §3.1)
 └── src/
     ├── index.ts                # Plugin.define entry: lifecycle, refresh loop,
     │                           #   SSE connection, ctx.storage plumbing
     ├── discover.ts             # fetch + defensive parse of GET /models (pure)
     ├── props.ts                # fetch + whitelist parse of GET /props (drops
-    │                           #   jinja; template digest + static candidates);
+    │                           #   jinja; caps + the structured effort levels);
     │                           #   pure props-cache merge/evict/validate helpers
-    ├── probe.ts                # POST /apply-template effort probe: fetch + pure
-    │                           #   render classification (mapped / default-alias
-    │                           #   / rejected)
     ├── sse.ts                  # SSE frame parser, event validation, coalescing
     │                           #   scheduler, backoff schedule (pure); the live
     │                           #   connection lives in index.ts
@@ -138,8 +142,7 @@ and are unaffected.
 | --- | --- | --- |
 | `src/index.ts` | `Plugin.define` entry: option resolution, seed load, transform registration, the refresh loop, the live SSE connection, `ctx.storage` plumbing, cleanup on dispose | the **only** module that touches `ctx` |
 | `src/discover.ts` | `GET {baseURL}{modelsPath}` fetch + defensive parse into the minimal `ModelEntry` projection; the shared bounded `fetchHttp` helper; `--ctx-size` extraction; status classification and the props-call gate | pure (fetch injected) |
-| `src/props.ts` | `GET {rootURL}{propsPath}` fetch + **whitelist parse** into the `ModelProps` projection (the jinja template never survives); static reasoning-effort candidate extraction; the props-cache merge/evict/validate helpers; `shouldProbe` / `resolveEffort` | pure (fetch injected) |
-| `src/probe.ts` | `POST {rootURL}/apply-template` behavioral effort probe (no inference): fetch + pure render classification (`mapped` / `default-alias` / `rejected`) and emission labeling | pure (fetch injected) |
+| `src/props.ts` | `GET {rootURL}{propsPath}` fetch + **whitelist parse** into the `ModelProps` projection (the jinja template never survives); the structured effort-level read of §6.2; the props-cache merge/evict/validate helpers | pure (fetch injected) |
 | `src/sse.ts` | SSE frame parser, event validation, burst-coalescing scheduler (`createScheduler`), reconnect backoff schedule, connect-outcome classification (404/405 → disabled) | pure |
 | `src/map.ts` | `buildInventory`: each `ModelEntry` (+ props projection + options) → `Model.Info` via the derivation chain of [§6](#6-mapping-to-modelinfo); aliases; `selectProps` (fresh ▸ cached ▸ null) | pure |
 | `src/options.ts` | `resolveOptions`: `ctx.options` ▸ `options.jsonc` sibling ▸ built-in defaults, per top-level key, with validation and non-throwing fallbacks; the tiny JSONC stripper | pure |
@@ -187,8 +190,7 @@ flowchart TD
     G --> H{"refresh trigger:<br/>timer · SSE event · SSE (re)connect"}
     H --> I["GET /models → entries"]
     I --> J["GET /props per running entry<br/>(concurrency 2; whitelist parse)"]
-    J --> K["effort probe where due<br/>(once per template digest)"]
-    K --> L["props cache: merge, evict, validate"]
+    J --> L["props cache: merge, evict, validate"]
     L --> M["map → Model.Info[]<br/>(fresh ▸ cached ▸ null ▸ defaults)"]
     M --> N{"canonical hash<br/>changed?"}
     N -- no --> O["no-op (no rebuild, no storage write)"]
@@ -201,10 +203,11 @@ flowchart TD
 
 Everything below is source-verified for llama.cpp **b11277** (commit
 `eae11d221`) in both server modes, and against the `@opencode/plugin`
-type definitions (the authoritative plugin API contract). Where a fact
-differs by mode, the difference is marked; [§3.5](#35-router-vs-plain-single-instance)
-collects the full matrix and the plugin's fallback for every router-only
-field.
+type definitions (the authoritative plugin API contract). The structured
+reasoning-effort fields (§3.2) are verified against the **b11944** line
+that added them. Where a fact differs by mode, the difference is marked;
+[§3.4](#34-router-vs-plain-single-instance) collects the full matrix and
+the plugin's fallback for every router-only field.
 
 ### 3.1 `GET /models` — the inventory list
 
@@ -212,7 +215,7 @@ field.
 routes are registered) returns an OpenAI-compatible list enriched with
 llama.cpp details. The shape below is **router mode**; a plain
 single-instance server returns a leaner entry (no `status`, no
-`architecture`; `meta` present — the plugin parses both, §3.5):
+`architecture`; `meta` present — the plugin parses both, §3.4):
 
 ```jsonc
 { "data": [ {
@@ -220,7 +223,7 @@ single-instance server returns a leaner entry (no `status`, no
   "aliases": [], "tags": [], "object": "model", "owned_by": "llamacpp",
   "created": 1790794860,      // list-build time (Unix seconds), not a release
                               // date — all entries share one value, and it
-                              // changes on every router restart (§3.5)
+                              // changes on every router restart (§3.4)
   "status": {
     "value": "downloading" | "downloaded" | "unloaded" | "loading" | "loaded" | "sleeping",
     "args": ["--alias", "…", "--ctx-size", "160000", /* … */],
@@ -252,7 +255,7 @@ no args beyond `--ctx-size` extraction, so they can never reach storage,
 logs, or the hash.
 
 Useful derived data per entry (the fields are **router-only**; on a plain
-server they are absent and the derivation chain falls through, §3.5):
+server they are absent and the derivation chain falls through, §3.4):
 
 - context limit → `--ctx-size <n>` in `status.args` (one fallback link in
   the `limit.context` chain, [§6](#6-mapping-to-modelinfo)); `meta.n_ctx`
@@ -272,7 +275,7 @@ runtime `n_ctx`, fine-grained modalities) comes from `GET /props` — see
 llama.cpp serves `/props` at the **root**; `/v1/props` is 404). The
 response **shape is universal**: a plain single-instance server builds it
 with the same code path and the router merely proxies the child's
-response (§3.5). The fixed query string works unchanged against both
+response (§3.4). The fixed query string works unchanged against both
 modes.
 
 **Parameter semantics (from source; router mode unless noted):**
@@ -322,7 +325,11 @@ modes.
     "supports_parallel_tool_calls": true, "supports_object_arguments": true,
     "supports_reasoning_effort": true, "supports_preserve_reasoning": true,
     "supports_system_role": true,      "supports_string_content": true,
-    "supports_typed_content": true
+    "supports_typed_content": true,
+    // b11944 and later (absent on older builds → no effort variants, §6.2):
+    "reasoning_effort_levels": ["low", "medium", "xhigh"],   // the levels the
+                                                             // template renders distinctly
+    "reasoning_effort_rejected": ["minimal", "max"]          // the levels it raises on
   },
   "bos_token": "…", "eos_token": "…",
   "build_info": "llama.cpp b…",
@@ -347,7 +354,7 @@ cache** (§8) carries the last-known values until the preset is removed or
 repointed. **Plain single-instance servers** have no `status` field at
 all: the model is `loaded` or `sleeping` by construction, and the same
 availability holds via the cached-props path — the plugin treats
-no-`status` entries as loaded (§3.5, §5 step 3).
+no-`status` entries as loaded (§3.4, §5 step 3).
 
 **The `chat_template` is an LLM-context hazard.** The `chat_template`
 field is the model's raw jinja prompt. On multimodal models it contains
@@ -360,18 +367,17 @@ read back — makes the placeholder look like a media reference, and the
 model/agent fails trying to resolve it. The rules:
 
 - **Plugin:** `props.ts` extracts a **whitelisted projection** —
-  `n_ctx`, the nine `chat_template_caps` booleans, the three `modalities`
-  booleans, `is_sleeping`, the bounded template signals of
-  [§6.2](#62-variant-derivation), and the template's **sha256 digest**
-  (a 64-hex hash used to detect template changes — not template text) —
-  and discards every other field, including `chat_template` and
-  `media_marker`, so template text can never reach `ctx.storage`, logs,
-  `Model.Info`, or an error message. This also keeps storage small
-  (no ~10 KB blob per model in the inventory).
-- Template-derived signals are computed **in place** as bounded pattern
-  reads (substring `enable_thinking`; the static candidate extraction of
-  §6.2; the sha256 digest) — the template is never stringified or
-  retained anywhere.
+  `n_ctx`, the nine `chat_template_caps` booleans, the bounded
+  `reasoning_effort_levels` name set (b11944 and later,
+  [§6.2](#62-variant-derivation)), the three `modalities` booleans,
+  `is_sleeping`, and the bounded `enable_thinking` signal — and discards
+  every other field, including `chat_template` and `media_marker`, so
+  template text can never reach `ctx.storage`, logs, `Model.Info`, or an
+  error message. This also keeps storage small (no ~10 KB blob per model
+  in the inventory).
+- The `enable_thinking` signal is computed **in place** as a bounded
+  substring read — the template is never stringified or retained
+  anywhere.
 - On props fetch failure only the HTTP status and `error.message` (or
   top-level `message`) are logged — bounded server text, never the
   response body.
@@ -388,45 +394,35 @@ model/agent fails trying to resolve it. The rules:
   while loaded; cross-checked against `--ctx-size` in `status.args` — on
   mismatch the plugin warns and props win, [§6.1](#61-the-derivation-table));
 - `chat_template_caps.supports_tools` → `capabilities.tools`;
-- `chat_template_caps.supports_reasoning_effort` → gate for
-  effort-variant derivation (§6.2);
+- `chat_template_caps.supports_reasoning_effort` +
+  `reasoning_effort_levels` (b11944 and later) → effort variants (§6.2);
 - `enable_thinking` present in the template → `no-think` variant (§6.2);
 - `modalities.{vision,video,audio}` → `capabilities.input` (finer than
   the `/models` `input_modalities`; distinguishes video);
 - `is_sleeping` (universal field) — a cross-check of the router's
-  `status.value: "sleeping"`, the *only* load-state signal on plain
-  servers, and the **probe gate** of §6.2: `POST /apply-template` is
-  *not* exempt from wake, and a behavioral probe must never reload a
-  sleeping model.
+  `status.value: "sleeping"` and the *only* load-state signal on plain
+  servers.
 
-**The supported reasoning-effort level set** has no structured field, and
-literal presence in the jinja is not support (the Qwen3.8 template quotes
+**The structured reasoning-effort fields** (b11944 and later):
+`chat_template_caps` carries `reasoning_effort_levels` — the levels the
+template renders **distinctly**, in canonical lowest-to-highest order,
+with a class of levels sharing one render collapsing to its highest
+member (an alias class therefore emits the canonical level) — and
+`reasoning_effort_rejected` — the levels the template **raises on**,
+emitted only when at least one level renders distinctly; `none` is
+always excluded from `rejected` (the server never 400s it). The server
+computes both with a render probe at template-parse time; literal
+presence in the jinja is not support (the Qwen3.8 template quotes
 `'high'` only as a **deprecated alias** and *raises* on everything
-outside its acceptance guard). It is therefore derived two-stage — a
-static candidate read plus a one-time behavioral render probe (§6.2).
+outside its acceptance set). The plugin reads the fields as the single
+source of effort variants ([§6.2](#62-variant-derivation)); builds
+before b11944 lack them, and those models get no effort variants.
 
 **Not useful:** `params.max_tokens` / `n_predict` (−1 = unlimited; the
 static output default stands), `model_path` / `build_info` /
 `model_ftype` (ops noise).
 
-### 3.3 `POST /apply-template` — no-inference render
-
-`POST {rootURL}/apply-template` applies the chat template to a
-conversation **without inference** and returns the rendered prompt in the
-`prompt` field. `model` goes in the **JSON body** (not the query
-string), resolved against the provider's `settings.baseURL` with the
-trailing `/v1` stripped. The plugin uses it as a one-time behavioral
-probe of which `reasoning_effort` values a template actually maps
-([§6.2](#62-variant-derivation)): identical rendered prompts mean aliased
-levels, and a template `raise_exception` surfaces as HTTP 500.
-
-**Hazard:** the 500 body embeds a jinja **source snippet**, so probe
-failures reduce to a boolean and the body is discarded — the same
-discipline as §3.2. The endpoint is *not* exempt from wake on a sleeping
-model, so the probe runs only when fresh props say
-`is_sleeping: false` (the probe gate, §6.2).
-
-### 3.4 Router SSE — `GET /models/sse`
+### 3.3 Router SSE — `GET /models/sse`
 
 Source-verified against b11277 (router `server_models` manager,
 `server.cpp` route table, server README):
@@ -486,7 +482,7 @@ full refresh, so one code path serves polling and events alike. The
 from missed events; plain mode (no endpoint) and `sse: false` degrade to
 polling-only.
 
-### 3.5 Router vs plain single-instance
+### 3.4 Router vs plain single-instance
 
 Recent llama.cpp servers run in two modes; the plugin works against both.
 The matrix (source-verified on b11277):
@@ -501,10 +497,10 @@ The matrix (source-verified on b11277):
 | `GET /props` query params | `model=` (canonical or alias) + `autoload=` honored | **ignored** (handler takes no request) |
 | `/props` while sleeping | child answers without waking (`is_running()` includes sleeping) | **cached** props, `is_sleeping: true`, no wake (exempt endpoint) |
 | `/props` failure modes | unloaded + `autoload=false` → 400 `model is not loaded` | none — the model is always loaded or sleeping |
-| `POST /apply-template` | proxied to the child (`model` in the JSON body) | root endpoint; body `model` ignored |
-| Wake side effects | an autoload props call can **load** a preset (LRU-evicting others at `max_instances`) | any non-exempt request (incl. `/apply-template`) **wakes** a sleeping model |
+| Effort fields in `/props` | `reasoning_effort_levels` / `reasoning_effort_rejected` on b11944 and later (§3.2) | same — the props response shape is universal |
+| Wake side effects | an autoload props call can **load** a preset (LRU-evicting others at `max_instances`) | any non-exempt request **wakes** a sleeping model |
 | `is_sleeping` in props | present | present |
-| SSE | `GET /models/sse` registered (§3.4) | not registered |
+| SSE | `GET /models/sse` registered (§3.3) | not registered |
 
 **How the plugin handles plain servers:**
 
@@ -523,20 +519,16 @@ The matrix (source-verified on b11277):
    model swap changes the `/models` `id` (the model name), which the
    deregistration-eviction rule already handles: old id gone → cache
    entry dropped; new id → no cache entry.
-4. **Probe gating** (§5 step 3, §6.2): the behavioral probe runs only
-   when fresh props say `is_sleeping: false` — otherwise it would wake a
-   sleeping model. While sleeping with a changed template, that poll uses
-   the static candidate set, cached under `effortSource: "static"`; the
-   flag is what makes the probe run on the next load.
-5. **`time.released`**: `created` is list-build time in *both* modes — a
+4. **`time.released`**: `created` is list-build time in *both* modes — a
    display-only proxy (the server exposes no release-date data). `created`
    is Unix **seconds**; `Model.Info.time.released` is **milliseconds** —
    mapped as `e.created * 1000` (§6.1).
-6. **Version scope**: the plugin requires a build with `GET /props`
+5. **Version scope**: the plugin requires a build with `GET /props`
    including `chat_template_caps` and the `/models` `data[]` list (all
    recent builds). A build without the caps object degrades cleanly:
    missing caps parse to `false` → no effort variants, and the tools
-   capability falls to the option/default.
+   capability falls to the option/default. A build before b11944 has the
+   caps but not the effort fields (§3.2) → likewise no effort variants.
 
 ## 4. Lifecycle (`src/index.ts`)
 
@@ -568,8 +560,8 @@ Ordering notes:
   — never raw endpoint payloads — so restarts replay a ready-to-publish
   inventory and the jinja `chat_template` can never reach storage (§3.2).
   The props cache holds only the whitelisted scalar projection
-  (booleans, numbers, a bounded string set, the 64-hex `templateHash`) —
-  never the template either (§8).
+  (booleans, numbers, the bounded effort-level name set) — never the
+  template either (§8).
 - **Provider lookup is re-read on every poll and on every SSE
   connect.** `settings.baseURL` (and the top-level `headers`) come from
   the target provider's own config entry each time (§7.1) — a config edit
@@ -594,7 +586,7 @@ runs.
    fails, last-good kept, step 9).
 3. **Props for eligible entries.** For each entry whose `status.value` is
    `loaded` or `sleeping` — or that has **no `status` field at all**
-   (plain single-instance server: loaded by construction, §3.5) —
+   (plain single-instance server: loaded by construction, §3.4) —
    `GET {rootURL}{propsPath}?model={id}&autoload=false` (same timeout;
    bounded concurrency 2) → whitelist parse (§3.2) → `ModelProps | null`.
    With `propsForUnloaded: "autoload"` (§7.2), `unloaded` entries are
@@ -604,32 +596,9 @@ runs.
    `unloaded`/`downloaded`/`downloading`/`loading` (no running child —
    the 400 would be deterministic). Any per-model failure → `null`; no
    retry within the poll; one warn logged as `status + error.message`
-   only (§3.2).
-   The parse also yields the template's **sha256 digest** and the static
-   candidate signals. The projection's `effortLevels` are then completed
-   by the one-time `POST /apply-template` **behavioral probe** (§6.2)
-   where *all* hold: `caps.supports_reasoning_effort` is true, the fresh
-   props say `is_sleeping: false` (**probe gate** — the endpoint is not
-   wake-exempt; a sleeping model keeps the static set this poll), and at
-   least one of: no cache entry exists; the digest differs from the
-   cache entry's `templateHash`; the cache entry's `effortSource` is
-   `"static"` and `probeUnsupported` is not set (a static stand-in from a
-   digest change while sleeping — this is what makes the probe actually
-   run on the next load).
-   Probe outcomes: **success** → new `templateHash` + probe-derived level
-   classes + `effortSource: "probe"` stored in the cache (step 4);
-   **404/405** → probe unsupported for this service: the entry is stored
-   with the new `templateHash`, the static-set `effortLevels`,
-   `effortSource: "static"`, and `probeUnsupported: true` (no further
-   retries); **other failure** → the cache entry is left unchanged so the
-   next poll retries. When the probe is gated (sleeping) but the digest
-   changed, step 4 stores the new `templateHash` with the static candidate
-   set and `effortSource: "static"` — the next non-sleeping poll
-   re-probes. **Invariant:** a cache entry's `effortLevels` are always
-   the ones derived for its `templateHash`, and `effortSource` records
-   how they were derived (`"probe"` | `"static"`). A digest-unchanged
-   entry with `effortSource: "probe"` reuses its cached `effortLevels` —
-   no re-probe.
+   only (§3.2). The projection's `effortLevels` come straight from the
+   response's `reasoning_effort_levels` (b11944 and later, §3.2) —
+   empty on older builds or when the capability is off (§6.2).
 4. **Props cache** (option `propsCache`, default on). The persisted
    cache (`"props-cache"` in `ctx.storage`, shape
    `{ <model-id>: { at, props } }` where `props` is the whitelisted
@@ -642,7 +611,7 @@ runs.
    - **Invalidate:** drop an entry whose cached `n_ctx` disagrees with
      the model's current `--ctx-size` arg (the preset was repointed;
      treat as absent for this poll). Router-only input — the guard is
-     **inert when `status.args` is absent** (plain servers, §3.5; there a
+     **inert when `status.args` is absent** (plain servers, §3.4; there a
      model swap changes the id and eviction handles it). The guard is
      cheap and re-cached on the next load.
    - Persist to `ctx.storage` only when dirty. The pure merge/evict/
@@ -720,11 +689,11 @@ Every `Model.Info` property is either derived or explicitly left unset:
 | `providerID` *(required)* | option `providerID` (default `"llamacpp"`) |
 | `name` *(required)* | `o.name` ?? prettified `e.id` (spaces, title case) — the endpoint exposes no display name |
 | `variants` *(required)* | `o.variants` ?? (if `autoVariants` && `p` → derive, §6.2) ?? `defaults.variants` ([]) — then `o.extraVariants` merged in (§6.3) |
-| `time.released` *(required)* | `e.created * 1000` ?? 0 — `created` is Unix **seconds** and is list-build time in *both* modes, not a release date (§3.5); `time.released` is **milliseconds**. A display-only proxy |
+| `time.released` *(required)* | `e.created * 1000` ?? 0 — `created` is Unix **seconds** and is list-build time in *both* modes, not a release date (§3.4); `time.released` is **milliseconds**. A display-only proxy |
 | `cost` *(required)* | `[]` — local service, no cost model |
 | `status` | `"active"` — the plugin never reports other states (unloaded is expressed via `enabled`, §6.4) |
 | `enabled` | §6.4 (unloaded-model policy: `includeUnloaded` / `disableUnloaded`) |
-| `limit.context` *(required)* | `o.limit.context` ?? `p.n_ctx` (if props) ?? `--ctx-size` parsed from `e.status.args` *(router-only link; skipped when absent — §3.5)* ?? `e.meta?.n_ctx` *(plain entries always; router entries only while the child runs — reached when props are absent, where it beats the default)* ?? `defaults.limit.context` (160000). If both `p.n_ctx` and `--ctx-size` exist and disagree → warn, props wins (runtime truth) — only *fresh* props can reach this; the §5 step 4 guard already drops cached entries whose `n_ctx` no longer matches the args |
+| `limit.context` *(required)* | `o.limit.context` ?? `p.n_ctx` (if props) ?? `--ctx-size` parsed from `e.status.args` *(router-only link; skipped when absent — §3.4)* ?? `e.meta?.n_ctx` *(plain entries always; router entries only while the child runs — reached when props are absent, where it beats the default)* ?? `defaults.limit.context` (160000). If both `p.n_ctx` and `--ctx-size` exist and disagree → warn, props wins (runtime truth) — only *fresh* props can reach this; the §5 step 4 guard already drops cached entries whose `n_ctx` no longer matches the args |
 | `limit.output` *(required)* | `o.limit.output` ?? `defaults.limit.output` (32768) — props `max_tokens`/`n_predict` are −1 (unlimited) and unusable |
 | `capabilities.tools` | `o.capabilities?.tools` ?? `p.caps.supports_tools` (if props) ?? `defaults.capabilities.tools` (true) |
 | `capabilities.input` | `p.modalities` mapped (always `text`; `vision`→`image`, `video`→`video`, `audio`→`audio`) ?? `e.architecture.input_modalities` (validated subset of known media types) ?? `defaults.capabilities.input` (["text"]) |
@@ -741,46 +710,14 @@ Derived only when props are available (fresh or cached) and `autoVariants`
 is on; every emitted setting is a plain constant built by the plugin —
 never taken from the template.
 
-Effort levels need two signals because **literal presence in the template
-is not support** (a template can quote a level as a deprecated alias and
-*raise* on everything outside its accepted set — §3.2):
-
-1. **Static candidates** (`props.ts`, in place, every poll — bounded
-   pattern reads, no template text retained): when
-   `caps.supports_reasoning_effort` is true, extract
-   - **acceptance guard** — literals of a `not in ( … )` guard whose
-     block calls `raise_exception`; the template's declared supported set
-     (the Qwen3.8 template: `('xhigh','medium','low')`);
-   - **default level** — the value of `reasoning_effort|default('…')`
-     (here `'xhigh'`);
-   - **comparison literals** — literals in `… == '…'` contexts around
-     `reasoning_effort` (includes aliases — candidates, not answers).
-   No guard found → candidates = comparison literals (degraded mode).
-2. **Behavioral confirmation** (`probe.ts`, one-time per template digest
-   and only while the model is not sleeping — §5 step 3): `POST
-   {rootURL}/apply-template` (no inference, §3.3) with a small single
-   user turn and `chat_template_kwargs: { enable_thinking: true,
-   reasoning_effort: <L> }` for each candidate `L`, in the fixed
-   vocabulary order — `minimal, low, medium, high, xhigh, max` plus any
-   template-specific comparison literals appended after it,
-   alphabetically — plus a baseline render without `reasoning_effort`.
-   Classify by sha256 of the rendered `prompt` field (computed in memory;
-   the prompt is never logged):
-   - HTTP 400/500 (template `raise_exception`) → **rejected**; the body
-     is discarded (it embeds a jinja source snippet, §3.2);
-   - prompt hash ≡ baseline hash → **default-alias** (renders
-     identically to the template default, e.g. `high` ≡ `xhigh`);
-   - distinct hash → **mapped** level.
-
-   On probe failure the static guard set stands in for `effortLevels`
-   (degraded, never a crash); `effortProbe: false` skips the probe
-   entirely.
-
-**Emission:** one variant per *distinct rendered class*, in vocabulary
-order, labeled by the class member that (a) is in the acceptance guard,
-else (b) is the default level, else (c) is last in vocabulary order — so
-an alias class emits the canonical level (`{high, xhigh}` → `xhigh`),
-never the alias:
+**Effort variants** come from the service's own verdict, not from
+template analysis. The props parse reads
+`chat_template_caps.reasoning_effort_levels` (b11944 and later, §3.2)
+into the projection's `effortLevels` — the levels the template renders
+distinctly, in the server's canonical lowest-to-highest order, alias
+classes already collapsed to their canonical level — gated on
+`caps.supports_reasoning_effort` (a template without the capability
+carries no levels either). One variant per level, in that order:
 
 ```jsonc
 { "id": <level>,
@@ -788,12 +725,16 @@ never the alias:
                                           "reasoning_effort": <level> } } }
 ```
 
-If `variantReasoningEfforts` is set, the emitted set is further
-restricted to that list (still intersected with what the template
-actually maps).
-
+- **Older builds** (before b11944) have no such field, and the plugin
+  performs no template analysis to recover it: those models get **no
+  effort variants**, everything else unchanged (literal presence in the
+  jinja is not support — a template can quote a level as a deprecated
+  alias and *raise* on it, §3.2).
+- **`variantReasoningEfforts`**, when set, further restricts the emitted
+  set to that list (intersected with what the service reports).
 - **`no-think` variant:** if `noThinkVariant` (default true) and the
-  template mentions `enable_thinking`, append
+  template mentions `enable_thinking` (the one bounded signal the parse
+  still reads in place, §3.2), append
   `{ "id": "no-think", "settings": { "chat_template_kwargs":
   { "enable_thinking": false } } }`.
 - **No props** (never-loaded preset, or one evicted/invalidated per
@@ -802,10 +743,10 @@ actually maps).
   cache — that is how a curated variant set stays in effect while
   auto-derivation serves future presets.
 
-For a Qwen3.8 template this yields exactly
-`low / medium / xhigh / no-think`: `low`/`medium` render distinctly,
-`high` is an alias of `xhigh`, and `minimal`/`max` are rejected by the
-template.
+For the Qwen3.8 template on a b11944-and-later service this yields
+exactly `low / medium / xhigh / no-think`: the service reports
+`reasoning_effort_levels: ["low", "medium", "xhigh"]` (`high` collapses
+into `xhigh`) and `reasoning_effort_rejected: ["minimal", "max"]`.
 
 ### 6.3 Aliases and additive variants
 
@@ -878,8 +819,8 @@ writes).
 If the provider entry has **top-level `headers`** (a sibling of
 `settings`, e.g. `Authorization` for a router behind `--api-key`), they
 are sent on every plugin request — the discovery fetches, the props
-fetches, the probe, and the SSE connection, all of which the API-key
-middleware covers (§3.4). No separate URL or auth option exists.
+fetches, and the SSE connection, all of which the API-key middleware
+covers (§3.3). No separate URL or auth option exists.
 
 ### 7.2 The option set
 
@@ -905,7 +846,7 @@ the [README](../README.md). The keys with real semantics behind them:
   entry the service URL is read from (§7.1); they must match the config.
 - `sse` / `refreshMs` — the trigger pair: with SSE active, events drive
   refreshes and the poll is the staleness-bounding safety net (the stream
-  has no keepalive, §3.4); on plain servers or with `sse: false` the poll
+  has no keepalive, §3.3); on plain servers or with `sse: false` the poll
   is the sole trigger. Raise `refreshMs` to cut steady-state traffic once
   SSE is proven on a network.
 - `propsForUnloaded` — `"never"` (default) keeps the plugin read-only;
@@ -915,8 +856,8 @@ the [README](../README.md). The keys with real semantics behind them:
 - `propsCache` — persistence of the last-known props projection so
   unloaded models keep their derived values (§8); `false` sends them
   back to defaults on every poll.
-- `autoVariants` / `variantReasoningEfforts` / `noThinkVariant` /
-  `effortProbe` — the variant-derivation knobs of §6.2.
+- `autoVariants` / `variantReasoningEfforts` / `noThinkVariant` — the
+  variant-derivation knobs of §6.2.
 
 ### 7.3 Installation mechanics
 
@@ -951,8 +892,8 @@ capabilities, modalities, and variants (§6.4). Fresh props always win;
 entries are evicted when the id disappears from `/models` and invalidated
 when the cached `n_ctx` no longer matches the model's `--ctx-size` arg
 (preset repointed) — the cache can never grow unbounded. The serialized
-cache contains only scalars: numbers, booleans, the bounded level-name
-set, and the 64-hex `templateHash` — never the template (§3.2).
+cache contains only scalars: numbers, booleans, and the bounded
+effort-level name set — never the template (§3.2).
 
 **Canonical hash.** Change detection is `sha256(stableStringify(sorted
 per-model projections))` over `[id, limit, capabilities, variants,
@@ -980,8 +921,6 @@ inventory.** Every failure path logs and degrades:
 | invalid option value (any key) | silent fallback to the next source (no log, no throw) |
 | `GET /models` fails (network, timeout, HTTP, bad shape) | one warn; last-good inventory kept; never publishes an empty list on a failed fetch |
 | per-model `GET /props` fails | `null` for that model; the §6.1 fallback chain (cache → args/meta → defaults) applies; never aborts the refresh; logged as `HTTP <status>: <error.message>` only (§3.2) |
-| effort probe fails (transient) | the static candidate set stands in; the cache entry is untouched so the next poll retries |
-| `POST /apply-template` 404/405 | probe unsupported for this service; recorded once (`probeUnsupported`), never retried |
 | `ctx.storage` get/set fails | one warn; the in-memory state continues (degraded to no persistence for that operation) |
 | SSE connect 404/405 | one warn; SSE disabled for the plugin's life (polling continues) |
 | SSE connect/transient failure | one warn; retry with backoff 1 s → 60 s |
@@ -990,9 +929,14 @@ inventory.** Every failure path logs and degrades:
 
 ### 9.2 Startup and re-activation
 
-Plugin `setup` runs **before** the provider is fully registered, so the
-first refresh is inert ("provider not found or has no `settings.baseURL`")
-and the first SSE attempt can fail; recovery comes within ~1 s via the
+Plugin `setup` is not run at process start: the supervisor activates it
+when the provider/model registry is first resolved, in practice on the
+first request that touches provider or model data. A freshly started
+service can therefore be silent for a while, and the inert pass plus
+recovery below can appear only after the first API traffic. `setup`
+runs **before** the provider is fully registered, so the first refresh
+is inert ("provider not found or has no `settings.baseURL`") and the
+first SSE attempt can fail; recovery comes within ~1 s via the
 SSE-retry catch-up refresh (plain servers: the first `refreshMs` poll).
 With a stored inventory, the models are seeded from storage at t = 0
 regardless — the pre-seed is what makes a restart show the inventory
@@ -1005,13 +949,20 @@ existing entry's index — re-activates the plugin (full teardown +
 the new `setup` reads the new provider for both the refresh and the SSE
 connection.
 
+The supervisor also keys loaded packages by entry target, so **multiple
+`plugins` entries for the same package collapse to one**: the last
+entry's options win, and the earlier entries are never activated —
+their `setup` never runs and they leave no log lines at all. A
+"second provider, second `plugins` entry" configuration with the same
+package is therefore silently ineffective (futures.md §1.3).
+
 ### 9.3 Stream lifetime
 
-The router sends nothing on an idle stream (§3.4), client HTTP stacks —
+The router sends nothing on an idle stream (§3.3), client HTTP stacks —
 and some middleboxes — close idle connections after a few minutes, and
 a silent network drop is undetectable from the stream. All of it
 converges on the same design: SSE is a change detector, never a data
-source (§3.4). A close produces one warning, a backoff reconnect (1 s →
+source (§3.3). A close produces one warning, a backoff reconnect (1 s →
 60 s), and an immediate catch-up refresh; the `refreshMs` poll runs
 unconditionally as the backstop. **Worst-case staleness is one poll
 interval**, regardless of what happens to the stream.
@@ -1030,13 +981,17 @@ into the log.
 
 ## 10. References
 
-**llama.cpp** (b11277, commit `eae11d221`)
+**llama.cpp** (b11277, commit `eae11d221`; the structured effort fields
+against the b11944 line)
 
 - Server source: `tools/server/server-models.cpp` (router model manager,
   `/props` proxy, `notify_sse` sites), `server-context.cpp` (plain
   `/props` handler, sleep exemption), `server.cpp` (route tables)
-- Server README: sleeping on idle, `POST /apply-template`,
-  `--sse-ping-interval`, `--api-key`
+- Server README: sleeping on idle, `--sse-ping-interval`, `--api-key`
+- b11944 and later: `reasoning_effort_levels` and
+  `reasoning_effort_rejected` in `chat_template_caps`
+  (`common/jinja/caps.cpp`, the server-side render probe at
+  template-parse time; server README, `/props` section)
 
 **OpenCode**
 

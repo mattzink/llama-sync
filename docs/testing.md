@@ -42,11 +42,10 @@ functions it delegates to plus the live verification of
 
 | Suite | What it covers |
 | --- | --- |
-| `discover.test.ts` | `parseModelsList` response-shape validation (valid list, empty list, non-array, bad JSON, missing `data` — each → models or `null` correctly); the plain single-instance shape (no `status`/`architecture`, has `meta` — design.md §3.5); fetch failure → `null` (injected fetch stub); `ctxSizeFromArgs` (present / absent / malformed); the status classifier and `propsCall` gate across all six `status.value` values, plus missing-`status` → treated as loaded, and the `propsForUnloaded: "autoload"` path |
-| `props.test.ts` | the whitelist parse (fixture: captured live props with `chat_template` replaced by a short sentinel containing `__media__`): projection is exactly `{ n_ctx, caps, modalities, is_sleeping, templateHash, hasEnableThinking, effort }`, and the **serialized** projection contains no `chat_template` key and no `__media__`/template substring (the hygiene invariant, design.md §3.2); static candidate extraction on the Qwen fixture (acceptance guard `('xhigh','medium','low')`, default level `xhigh`, comparison literals including the alias `high`), the guard-less degradation to comparison literals, digest stability for identical fixtures; error body → `HTTP <status>: <error.message>`; bad JSON / non-object / missing fields → `null` or partial projection with safe defaults; fetch failure → `null`; plain-server props fixture (`is_sleeping` both true and false) → identical projection shape (the props response is universal); the pure props-cache helpers: fresh projection updates the entry, unchanged content → `dirty: false` (no storage write), id absent from the live list → evicted, cached `n_ctx` ≠ `--ctx-size` → dropped, serialized cache contains only scalars |
-| `probe.test.ts` | render classification (injected fetch stubs): distinct prompt hashes → mapped, hash ≡ baseline → default-alias, HTTP 500 → rejected — and the error body's jinja source snippet must never appear in any returned value or log (hygiene assertion); emission labels: alias class `{high, xhigh}` → canonical `xhigh` (acceptance-guard member rule), probe failure → static guard set fallback, 404 → unsupported flag with no retry; return values carry hashes only — no prompt content, no `__media__` substring |
+| `discover.test.ts` | `parseModelsList` response-shape validation (valid list, empty list, non-array, bad JSON, missing `data` — each → models or `null` correctly); the plain single-instance shape (no `status`/`architecture`, has `meta` — design.md §3.4); fetch failure → `null` (injected fetch stub); `ctxSizeFromArgs` (present / absent / malformed); the status classifier and `propsCall` gate across all six `status.value` values, plus missing-`status` → treated as loaded, and the `propsForUnloaded: "autoload"` path |
+| `props.test.ts` | the whitelist parse (fixture: captured live props with `chat_template` replaced by a short sentinel containing `__media__`): projection is exactly `{ n_ctx, caps, modalities, is_sleeping, hasEnableThinking, effortLevels }`, and the **serialized** projection contains no `chat_template` key and no `__media__`/template substring (the hygiene invariant, design.md §3.2); `effortLevels` from the structured field — server order preserved, duplicates dropped, absent on the legacy-build fixture → empty, `supports_reasoning_effort: false` → empty, malformed field values → empty (the pre-b11944 degradation: no effort variants); error body → `HTTP <status>: <error.message>`; bad JSON / non-object / missing fields → `null` or partial projection with safe defaults; fetch failure → `null`; plain-server props fixture (`is_sleeping` both true and false) → identical projection shape (the props response is universal); the pure props-cache helpers: fresh projection updates the entry, unchanged content → `dirty: false` (no storage write), id absent from the live list → evicted, cached `n_ctx` ≠ `--ctx-size` → dropped, serialized cache contains only scalars |
 | `sse.test.ts` | the frame parser (injected chunks/clock): `data: {json}\n\n` framing, frames split across chunk boundaries, multiple frames per chunk, malformed frames skipped without crashing, `parseSseEvent` validation (event-name-agnostic); the scheduler's coalescing: N events while a refresh is in flight → exactly one extra rerun, events <1 s after the last completion dropped, the pending-rerun bypassing the interval; the backoff schedule 1 s, 2 s, 4 s, … capped at 60 s; 404/405 → disabled, no reconnect |
-| `map.test.ts` | the full-coverage mapping (fixtures from the captured live responses): every entry maps to a valid `Model.Info` with required fields; `limit.context` precedence (override ▸ props `n_ctx` ▸ `--ctx-size` present/absent/malformed ▸ `meta.n_ctx` ▸ default; props-vs-args mismatch → warn, props wins); modality mapping (props `modalities` first, `/models` `input_modalities` fallback including the text-only entry when props are null, plain-server entry with props and without); variant derivation (Qwen fixture → exactly `low/medium/xhigh/no-think`; alias class emits one canonical variant; rejected levels never emitted; `supports_reasoning_effort: false` suppresses effort variants while no-think still emits; no props → `defaults.variants`/[]; `autoVariants` / `noThinkVariant` off; `variantReasoningEfforts` restriction); cached vs fresh props — a cached projection yields the same `Model.Info` as a fresh one (source-agnostic), fresh beats cache, an invalidated entry falls back to defaults, not an error; override precedence in loaded and unloaded states; **aliases** (own `id` + target's `modelID` + target's props-derived values with alias-level overrides on top; target absent → omitted; target hidden by `includeUnloaded: false` → skipped; key colliding with a discovered id → rejected; alias of a disabled target inherits `enabled: false` unless overridden); **extraVariants** (merged into the derived set with derived order kept; same-`id` extra replaces; composes with an explicit `variants` base); the unloaded policies (include / exclude / disable) |
+| `map.test.ts` | the full-coverage mapping (fixtures from the captured live responses): every entry maps to a valid `Model.Info` with required fields; `limit.context` precedence (override ▸ props `n_ctx` ▸ `--ctx-size` present/absent/malformed ▸ `meta.n_ctx` ▸ default; props-vs-args mismatch → warn, props wins); modality mapping (props `modalities` first, `/models` `input_modalities` fallback including the text-only entry when props are null, plain-server entry with props and without); variant derivation (Qwen fixture → exactly `low/medium/xhigh/no-think` in the server's reported order; the legacy-build fixture without the levels field → no effort variants, `no-think` intact; `supports_reasoning_effort: false` suppresses effort variants while no-think still emits; no props → `defaults.variants`/[]; `autoVariants` / `noThinkVariant` off; `variantReasoningEfforts` restriction); cached vs fresh props — a cached projection yields the same `Model.Info` as a fresh one (source-agnostic), fresh beats cache, an invalidated entry falls back to defaults, not an error; override precedence in loaded and unloaded states; **aliases** (own `id` + target's `modelID` + target's props-derived values with alias-level overrides on top; target absent → omitted; target hidden by `includeUnloaded: false` → skipped; key colliding with a discovered id → rejected; alias of a disabled target inherits `enabled: false` unless overridden); **extraVariants** (merged into the derived set with derived order kept; same-`id` extra replaces; composes with an explicit `variants` base); the unloaded policies (include / exclude / disable) |
 | `options.test.ts` | `resolveOptions` precedence matrix (`ctx.options` ▸ file ▸ built-ins), the per-leaf merges (`defaults` built-in ▸ file ▸ ctx; `overrides` per id then per field; `aliases` per key), `stripJsonc` (comments, trailing commas, string-awareness), missing file, the malformed-file throw that lets the caller degrade, and the non-throwing fallback for invalid values |
 | `hash.test.ts` | `canonicalHash` stability (same input → same hash), sensitivity to real changes (context size, variant add/remove, enabled flip), insensitivity to entry order and to ignored fields (args/preset text, cache timestamps); the props jinja cannot leak by construction (never projected) |
 
@@ -54,17 +53,23 @@ functions it delegates to plus the live verification of
 props responses are captured live (trimmed; every `chat_template`
 replaced by a short sentinel containing `__media__`, so the hygiene
 assertion runs against the real shape with the real hazard string); the
-plain single-instance fixtures (`plain-models.json`, `plain-props.json`)
-are synthesized per the design.md §3.5 matrix — no `status`, no
+router props fixture carries the current build's response, including
+the structured effort fields, and a legacy sibling is the same response
+without them (the pre-b11944 degradation case); the plain
+single-instance fixtures (`plain-models.json`, `plain-props.json`) are
+synthesized per the design.md §3.4 matrix — no `status`, no
 `architecture`, `meta` present, `is_sleeping` exercised as both true and
 false — since the unit layer runs against no live plain server.
 
 ## 2. Static checks & CI
 
 - **Typecheck**: `pnpm typecheck` = `tsc --noEmit` over `src/` including
-  the tests. `tsconfig.json`: `strict`, `module`/`moduleResolution`
-  `NodeNext`, target/lib `ES2022`, `noUncheckedIndexedAccess`,
-  `skipLibCheck`, `noEmit`.
+  the tests. `tsconfig.json`: `strict` plus the extended strictness set
+  (`noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns`,
+  `noFallthroughCasesInSwitch`, `noImplicitOverride`,
+  `noUncheckedSideEffectImports`, `erasableSyntaxOnly`),
+  `module`/`moduleResolution` `NodeNext`, target/lib `ES2022`,
+  `noUncheckedIndexedAccess`, `skipLibCheck`, `noEmit`.
 - **Toolchain**: Node 26 + pnpm from [`mise.toml`](../mise.toml)
   (pnpm adopted from `package.json`'s `packageManager` field);
   `mise install` provisions it.
@@ -90,26 +95,63 @@ it happens on an isolated scratch instance.
 
 ### 3.1 The scratch instance
 
-`opencode serve --service` under a **private XDG tree**, with the same
-provider config as the daily service. Two practicalities:
+The scratch is managed by `scripts/e2e-oc-server.mjs` (a single
+dependency-free Node file):
+
+```sh
+node scripts/e2e-oc-server.mjs --provider <id>=<baseURL>  # the verification service
+node scripts/e2e-oc-server.mjs --mock                     # the built-in mock router (§3.2)
+node scripts/e2e-oc-server.mjs --stop | --wipe            # tear it down
+```
+
+It brings up `opencode serve --service` on a loopback port under a
+**private XDG tree** (scratch root `/tmp/llama-sync` by default,
+`--scratch` to move it) and writes the scratch's own provider entry
+plus a single plugin entry — this repo as a local-directory entry,
+exactly what a development install looks like. The tree must cover
+**all four** XDG roots — `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
+`XDG_DATA_HOME`, and `XDG_CACHE_HOME` — not just config and state:
+opencode's own database and the plugin's `ctx.storage` rows
+(`inventory`, `props-cache`) persist under the **data** root, so a
+shared data root would write into the daily service's database.
+
+The script also encodes the practicalities that trip up a manual
+setup:
 
 - Plain `serve` returns 401 on `/api/*` in this deployment; the
-  `--service` form writes its Basic-auth password to
-  `$XDG_STATE_HOME/opencode/state/opencode/service.json`.
-- Verification observes **side effects**, not log lines: the model
-  listing via the service API, `ss` sockets to the router, the plugin
-  storage rows (`inventory`, `props-cache`), and the mock router's
-  request log. A healthy plugin run is completely silent (design.md
-  §9.4), so log absence is the healthy signal.
+  `--service` form generates the Basic-auth password itself (opencode
+  2.4.1 ignores `OPENCODE_SERVER_PASSWORD`) and persists it to
+  `$XDG_STATE_HOME/opencode/service.json` — the script recovers it
+  and prints it in the summary.
+- **Ready** means the API answers *and* the plugin has published the
+  provider (≥1 model under the provider id in `/api/model`): the
+  plugin activates lazily on the first provider/model traffic
+  (design.md §9.2), which the script's own readiness probe is what
+  triggers.
+- Idempotent and ownership-guarded: a running scratch on the port is
+  reused (its recorded mode must match — `--restart` to switch), a
+  dead mock router is restarted, and any *foreign* process on the
+  port is refused, never touched.
+- One provider per scratch: the supervisor collapses same-package
+  plugin entries to the last one (design.md §9.2).
 
-The plugin loads through the local-directory entry (the repo path as
-`package`), which is exactly what a development install looks like.
+Verification observes **side effects**, not log lines: the model
+listing via the service API, `ss` sockets to the router, the plugin
+storage rows (`inventory`, `props-cache`), and the mock router's
+request log. A healthy plugin run is completely silent (design.md
+§9.4), so log absence is the healthy signal.
 
-### 3.2 Deterministic SSE via a local mock router
+### 3.2 Deterministic SSE via the built-in mock router
 
-A small Python mock router on `127.0.0.1:8091` (logs every request,
-emits chosen SSE frames) makes the event path deterministic without
-mutating the live router:
+`--mock` mode starts the script's built-in mock llama.cpp router on
+`127.0.0.1:8091`: one loaded model, a fixed props payload (default:
+this repo's pre-b11944 fixture
+`src/test/fixtures/router-props-loaded-legacy.json`, the degradation
+shape; `--props <file>` overrides), every request appended to
+`mock-requests.log`, and `POST /__frame` (a JSON body; default the
+wildcard `models_reload` frame) that emits a chosen SSE frame to the
+open streams. It makes the event path deterministic without mutating
+the live router:
 
 - a single emitted frame → exactly **one off-cycle** `GET /v1/models`
   (the event fired a refresh, not the timer);
@@ -131,10 +173,9 @@ machine-specific details of it are in `docs/local.md` if present):
 - Initial publish: the full inventory appears with correct
   limits/capabilities, including the `video` input modality on the
   loaded model from live `/props` — richer than a static config entry
-  would carry. The one-time `/apply-template` probe runs on the first
-  refresh for the loaded model (no inference), and the derived variant
-  set for the loaded model's Qwen3.8 template is
-  `low / medium / xhigh / no-think`.
+  would carry. The derived variant set for the loaded model's Qwen3.8
+  template is `low / medium / xhigh / no-think`, from the service's
+  structured `reasoning_effort_levels` (design.md §3.2).
 - SSE: event → off-cycle refresh (§3.2); the `?reload=1` broadcast
   delivers the `models_reload` frame; the stream's ~300 s idle close
   (Bun client stack — the router keeps its end open) is handled as
@@ -144,6 +185,10 @@ machine-specific details of it are in `docs/local.md` if present):
 - Pre-seed: with a stored inventory, all models are present at boot
   before the first successful refresh — the startup race (design.md
   §9.2) recovers within ~1 s on the SSE-retry catch-up.
+- Pre-b11944 degradation: a props response without the effort fields
+  (cap set, `enable_thinking` in the template — the mock router, §3.2)
+  publishes **no effort variants**, `no-think` intact, and everything
+  else (tools, modalities, `limit.context`) unchanged (design.md §6.2).
 - The verified install is the dev local-directory entry (a
   `"package": "<local path>"` plugin entry); the switch to the
   published spec is an open decision (futures.md §2.1).
@@ -173,8 +218,7 @@ user's go-ahead):
    plugin entry) → one model with props-derived capabilities and the
    derived variant set; no 400s; `limit.context` = 4096 via props
    `n_ctx`; with `--sleep-idle-seconds 30` let it sleep → the model
-   stays listed, variants persist, polls wake nothing (cached props,
-   probe gated on `is_sleeping`).
+   stays listed, variants persist, polls wake nothing (cached props).
 
 When an item is run and passes, remove it from this list and fold the
 result into §3.3 as current-state prose (the list is deleted wholesale
@@ -184,7 +228,7 @@ when done, never ticked off).
 
 | Change | Minimum verification |
 | --- | --- |
-| Pure modules (`discover`, `props`, `probe`, `sse`, `map`, `options`, `hash`) | `pnpm typecheck` + `pnpm test` |
+| Pure modules (`discover`, `props`, `sse`, `map`, `options`, `hash`) | `pnpm typecheck` + `pnpm test` |
 | `src/index.ts` lifecycle wiring (refresh loop, SSE connection, storage plumbing) | + the scratch instance: boot, initial publish, a config reload, dispose (open-checklist item 3's restart step covers the storage restore) |
 | SSE behavior (frame parser, scheduler, connect/retry) | + the mock-router determinism checks (§3.2) |
 | Options surface | `options.test.ts` precedence matrix + the scratch instance with the changed `options.jsonc` |

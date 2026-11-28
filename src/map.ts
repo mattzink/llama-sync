@@ -36,10 +36,6 @@ export interface DeriveContext {
   error: (msg: string) => void;
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
 /** The endpoint exposes no display name: prettify the id (spaces, title case). */
 export function prettify(id: string): string {
   return id
@@ -55,11 +51,12 @@ function knownTypes(modalities: readonly string[]): string[] {
 
 /**
  * Auto-derived variants from a props projection:
- * one effort variant per level in `effortLevels` (already the distinct
- * rendered classes, vocabulary-ordered, canonical-labeled), optionally
- * restricted by `variantReasoningEfforts`, plus the `no-think` variant when
- * the template supports `enable_thinking`. Every emitted setting is a plain
- * constant — never taken from the template.
+ * one effort variant per level in `effortLevels` (the service's own
+ * render-class levels, in the server's canonical order — lowest to
+ * highest, alias classes collapsed), optionally restricted by
+ * `variantReasoningEfforts`, plus the `no-think` variant when the template
+ * supports `enable_thinking`. Every emitted setting is a plain constant —
+ * never taken from the template.
  */
 export function deriveVariants(p: ModelProps, options: Options): VariantInput[] {
   const out: VariantInput[] = [];

@@ -68,7 +68,6 @@ describe("resolveOptions: precedence ctx ▸ file ▸ built-in", () => {
       timeoutMs: 250,
       autoVariants: false,
       noThinkVariant: false,
-      effortProbe: false,
       propsForUnloaded: "autoload",
       propsCache: false,
     };
@@ -83,7 +82,6 @@ describe("resolveOptions: precedence ctx ▸ file ▸ built-in", () => {
     expect(o.timeoutMs).toBe(250);
     expect(o.autoVariants).toBe(false);
     expect(o.noThinkVariant).toBe(false);
-    expect(o.effortProbe).toBe(false);
     expect(o.propsForUnloaded).toBe("autoload");
     expect(o.propsCache).toBe(false);
   });
@@ -236,7 +234,6 @@ describe("Options type surface", () => {
       autoVariants: true,
       variantReasoningEfforts: null,
       noThinkVariant: true,
-      effortProbe: true,
       defaults: {
         limit: { context: 160000, output: 32768 },
         capabilities: { tools: true, input: ["text"], output: ["text"] },
