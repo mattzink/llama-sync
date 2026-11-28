@@ -167,7 +167,7 @@ describe("fetchProps (injected fetch)", () => {
     expect(res.props!.n_ctx).toBe(160000);
   });
 
-  it("error body → bounded `HTTP <status>: <error.message>` (plan §2.2)", async () => {
+  it("error body → bounded `HTTP <status>: <error.message>` ", async () => {
     const res = await fetchProps(
       "http://x/props",
       {},
@@ -200,7 +200,7 @@ describe("fetchProps (injected fetch)", () => {
   });
 });
 
-describe("plain-server props (§2.7: universal shape)", () => {
+describe("plain-server props (universal shape)", () => {
   it("projects to the identical shape (is_sleeping false)", () => {
     const p = parseProps(fixture("plain-props.json"))!;
     expect(Object.keys(p).sort()).toEqual(
@@ -224,7 +224,7 @@ describe("plain-server props (§2.7: universal shape)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Pure props-cache helpers (§4.2 step 4)
+// Pure props-cache helpers
 // ---------------------------------------------------------------------------
 
 function makeBase(over: Partial<PropsBase> = {}): PropsBase {
@@ -357,7 +357,7 @@ describe("propsEqual / cache merge hygiene", () => {
   });
 });
 
-describe("evictAndValidate (§4.2 step 4)", () => {
+describe("evictAndValidate", () => {
   const entry = (n_ctx: number | null): { at: number; props: ModelProps } => ({
     at: 1,
     props: { ...qwenBase(), n_ctx, effortLevels: [], effortSource: "static" },

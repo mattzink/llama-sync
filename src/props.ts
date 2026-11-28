@@ -2,14 +2,14 @@
  * Per-model properties: fetch + whitelist parse of GET /props.
  *
  * The `chat_template` field is the model's raw jinja prompt and an
- * LLM-context hazard (plan §2.2.1): this module reads it in place for a few
+ * LLM-context hazard: this module reads it in place for a few
  * bounded signals (sha256 digest, enable_thinking presence, static
  * reasoning-effort candidates) and discards it. No template text — and no
  * `media_marker` — ever survives parseProps, so none of it can reach
  * storage, the inventory, logs, or error messages.
  *
- * Also holds the pure props-cache merge/evict/validate helpers (plan §4.2
- * step 4); the ctx.storage plumbing lives in index.ts.
+ * Also holds the pure props-cache merge/evict/validate helpers; the
+ * ctx.storage plumbing lives in index.ts.
  */
 
 import { sha256Hex, stableStringify } from "./hash.js";
@@ -100,7 +100,7 @@ export function orderLevels(levels: readonly string[]): string[] {
 /**
  * Static stand-in for the behavioral probe: the acceptance guard is the
  * template's declared supported set; without a guard, comparison literals
- * are the best available (degraded mode, plan §4.3).
+ * are the best available (degraded mode).
  */
 export function staticEffortLevels(signals: EffortSignals): string[] {
   const set = signals.guard.length > 0 ? signals.guard : signals.comparisons;
@@ -239,7 +239,7 @@ export async function fetchProps(
 }
 
 // ---------------------------------------------------------------------------
-// Pure props-cache helpers (plan §4.2 step 4)
+// Pure props-cache helpers
 // ---------------------------------------------------------------------------
 
 /** Content equality of two projections (the cache `at` timestamp is excluded). */

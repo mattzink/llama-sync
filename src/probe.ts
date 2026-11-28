@@ -2,9 +2,9 @@
  * One-time behavioral probe: POST /apply-template (no inference) renders the
  * model's chat template with a `reasoning_effort` kwarg, which reveals which
  * levels the template actually maps — literal presence in the jinja is not
- * support (plan §2.2, §4.3).
+ * support.
  *
- * Hygiene (plan §2.2.1): only the sha256 of the rendered `prompt` field is
+ * Hygiene: only the sha256 of the rendered `prompt` field is
  * kept (computed in memory, never logged); HTTP 400/500 bodies embed jinja
  * source snippets and are discarded — probe failures reduce to booleans.
  */

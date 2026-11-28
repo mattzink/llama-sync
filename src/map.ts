@@ -1,11 +1,14 @@
 /**
  * Mapping: (endpoint entry, props projection, options) → Model.Info.
  *
- * Full-coverage mapping per plan §4.3: every Model.Info property is either
- * derived or explicitly left to Model.Info.default() (settings/headers/body/
- * package/family are intentionally not set — reasons in the plan). Mapping
- * is source-agnostic: it cannot tell fresh props from validated cached props
- * (deliberate — option changes re-apply to cached values on the next poll).
+ * Full-coverage mapping: every Model.Info property is either derived or
+ * explicitly left to Model.Info.default(). settings/headers/body/package/
+ * family are intentionally not set: the service exposes no per-model source
+ * for them (settings would be the server-wide sampling defaults, body would
+ * clash with per-variant chat_template_kwargs, and there is no per-model
+ * auth or package/family identity). Mapping is source-agnostic: it cannot
+ * tell fresh props from validated cached props (deliberate — option
+ * changes re-apply to cached values on the next poll).
  */
 
 import { Model, Provider } from "@opencode/plugin";
@@ -16,8 +19,8 @@ import type { ModelOverride, Options, VariantInput } from "./options.js";
 const KNOWN_MEDIA: Record<string, boolean> = { text: true, image: true, video: true, audio: true };
 
 /**
- * §4.2 step 5: this poll's props for an entry — the fresh projection wins
- * over a validated cached entry; null when neither exists. Mapping is
+ * This poll's props for an entry: the fresh projection wins over a
+ * validated cached entry; null when neither exists. Mapping is
  * deliberately source-agnostic (fresh vs cached is indistinguishable).
  */
 export function selectProps(
@@ -51,7 +54,7 @@ function knownTypes(modalities: readonly string[]): string[] {
 }
 
 /**
- * Auto-derived variants from a props projection (plan §4.3 emission):
+ * Auto-derived variants from a props projection:
  * one effort variant per level in `effortLevels` (already the distinct
  * rendered classes, vocabulary-ordered, canonical-labeled), optionally
  * restricted by `variantReasoningEfforts`, plus the `no-think` variant when
@@ -214,7 +217,7 @@ export function deriveModel(
     override?.variants ?? (options.autoVariants && p ? deriveVariants(p, options) : [...d.variants]);
   const variants = mergeExtras(baseVariants, override?.extraVariants);
 
-  // enabled (§4.5): override wins when explicit (both true and false);
+  // enabled: override wins when explicit (both true and false);
   // unloaded policy applies to status "unloaded" only (transient states stay
   // selectable); aliases inherit the target's effective enabled.
   let enabled: boolean;
@@ -245,8 +248,8 @@ export function deriveModel(
 }
 
 /**
- * Build the full inventory: discovered entries in list order, then aliases
- * (plan §4.3). Aliases are additional catalog entries for the same model —
+ * Build the full inventory: discovered entries in list order, then aliases.
+ * Aliases are additional catalog entries for the same model —
  * discovered ids are never renamed. An alias is skipped when its target is
  * absent this poll (one warn); an alias key colliding with a discovered id
  * is rejected (one error).

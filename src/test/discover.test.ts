@@ -88,7 +88,7 @@ describe("parseModelsList: defensive parsing", () => {
   });
 });
 
-describe("parseModelsList: plain single-instance shape (§2.7)", () => {
+describe("parseModelsList: plain single-instance shape", () => {
   it("no status/architecture, has meta → one entry, no crash", () => {
     const list = parseModelsList(fixture("plain-models.json"));
     expect(list).toEqual([

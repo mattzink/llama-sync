@@ -3,7 +3,7 @@
  * provider (router or plain single-instance server) driven by GET /models
  * (+ GET /props for capabilities) with router SSE for change detection.
  *
- * Lifecycle (plan §5):
+ * Lifecycle:
  *   1. resolve options (ctx.options ▸ options.jsonc sibling ▸ built-ins)
  *   2. read the stored inventory (previous run's output — the seed source)
  *   3. register the provider transform with the seed source (must exist
@@ -68,7 +68,7 @@ function joinUrl(base: string, path: string): string {
 /**
  * llama.cpp registers /props, POST /apply-template and /models/sse at the
  * server root; a baseURL configured with a trailing /v1 must be stripped for
- * those endpoints (plan §2.3, §2.8).
+ * those endpoints.
  */
 function rootUrl(base: string): string {
   return base.replace(/\/v1\/?$/, "").replace(/\/+$/, "");
@@ -125,7 +125,7 @@ async function loadPropsCache(ctx: Plugin.Context, warn: (msg: string) => void):
   return {};
 }
 
-/** Bounded fan-out helper for props fetches (concurrency 2 per plan §4.2). */
+/** Bounded fan-out helper for props fetches (concurrency 2). */
 async function runPool<T>(items: readonly T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {
   let i = 0;
   const n = Math.min(size, items.length);
@@ -169,7 +169,7 @@ export default Plugin.define({
 
     // transform registration MUST precede the first refresh: the editor
     // closure reads `source.models`, and a mid-refresh publish must never
-    // race an unregistered transform (plan §5).
+    // race an unregistered transform.
     await ctx.provider.transform((editor) => {
       editor.models.set(opts.providerID, source.models);
     });
@@ -247,7 +247,7 @@ export default Plugin.define({
           else warn(`props for "${c.entry.id}": ${res.error}`);
         });
 
-        // 3. effort resolution: probe where due (plan §4.3), bounded
+        // 3. effort resolution: probe where due, bounded
         //    concurrency 2 like the props fetches
         const probeUrl = joinUrl(root, "/apply-template");
         const freshIds: ModelEntry[] = [];
@@ -285,7 +285,7 @@ export default Plugin.define({
           freshProps.set(e.id, { ...base, ...resolveEffort(base, cached, outcome) });
         }
 
-        // 4. props cache: write fresh, then evict/validate (plan §4.2 step 4)
+        // 4. props cache: write fresh, then evict/validate
         let dirty = false;
         const now = Date.now();
         for (const [id, props] of freshProps) {
@@ -338,7 +338,7 @@ export default Plugin.define({
       }
     };
 
-    // --- SSE (after the first refresh attempt, per plan §5) ------------------
+    // --- SSE (after the first refresh attempt) ------------------
     const scheduler = createScheduler({
       now: () => Date.now(),
       run: () => refresh(),

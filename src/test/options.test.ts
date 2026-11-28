@@ -223,7 +223,7 @@ describe("resolveOptions: aliases and variantReasoningEfforts", () => {
 });
 
 describe("Options type surface", () => {
-  it("built-in defaults match the plan table", () => {
+  it("built-in defaults are stable", () => {
     expect(BUILTIN_OPTIONS).toMatchObject({
       providerID: "llamacpp",
       modelsPath: "/models",

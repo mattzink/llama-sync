@@ -1,5 +1,5 @@
 /**
- * Router SSE (GET /models/sse) support — pure parts (plan §2.8): frame
+ * Router SSE (GET /models/sse) support — pure parts: frame
  * parsing, event validation, burst coalescing, and the reconnect backoff
  * schedule. The live connection (fetch + stream read) lives in index.ts.
  *

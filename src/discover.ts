@@ -6,7 +6,7 @@
  * `source`, `can_remove`; plain single-instance entries are leaner (no
  * status/architecture; `meta` present). The parser retains a minimal
  * projection only — the verbose `status.preset` TOML (and `args` beyond
- * `--ctx-size` extraction) never survives past this boundary (plan R4).
+ * `--ctx-size` extraction) never survives past this boundary.
  */
 
 export interface ModelStatus {

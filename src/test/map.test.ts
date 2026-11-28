@@ -202,7 +202,7 @@ describe("capability mapping", () => {
   });
 });
 
-describe("plain-server entry (§2.7: no status/architecture, has meta)", () => {
+describe("plain-server entry (no status/architecture, has meta)", () => {
   it("with props → props-derived capabilities, enabled, created-based released", () => {
     const info = deriveModel(plainEntry(), plainProps(), opts(), undefined, dctx())!;
     expect(info.enabled).toBe(true);
@@ -343,7 +343,7 @@ describe("overrides precedence", () => {
   });
 });
 
-describe("aliases (§4.3)", () => {
+describe("aliases", () => {
   const targetId = "qwen3.8-27b-q5xl-dflash2";
   const baseOpts = (aliases: Options["aliases"]) => opts({ aliases });
 
@@ -423,7 +423,7 @@ describe("aliases (§4.3)", () => {
   });
 });
 
-describe("unloaded policies (§4.5)", () => {
+describe("unloaded policies", () => {
   const e = unloadedEntry();
 
   it("default: included and enabled", () => {
@@ -451,7 +451,7 @@ describe("unloaded policies (§4.5)", () => {
   });
 });
 
-describe("selectProps (§4.2 step 5)", () => {
+describe("selectProps", () => {
   const fa = { ...qwenProps(), n_ctx: 1 };
   const ca = { ...qwenProps(), n_ctx: 2 };
   const cb = { ...qwenProps(), n_ctx: 3 };
