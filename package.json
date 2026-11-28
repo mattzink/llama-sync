@@ -39,7 +39,7 @@
     "prepublishOnly": "pnpm typecheck && pnpm test"
   },
   "dependencies": {
-    "@opencode/plugin": "^2.0.20"
+    "@opencode/plugin": "2.4.2"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

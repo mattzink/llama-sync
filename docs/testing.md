@@ -197,8 +197,8 @@ machine-specific details of it are in `docs/local.md` if present):
   regex excludes the matching ids, and `null` registers every entry
   (design.md §7.2).
 - The verified install is the dev local-directory entry (a
-  `"package": "<local path>"` plugin entry); the switch to the
-  published spec is an open decision (futures.md §2.1).
+  `"package": "<local path>"` plugin entry), which the scratch
+  harness always uses.
 
 ### 3.4 Open checklist
 

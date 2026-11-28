@@ -147,10 +147,10 @@ jobs:
             echo "**Install** ([README — Install](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/README.md#install)):"
             echo
             echo '```bash'
-            echo "opencode plugin add llama-sync"
+            echo "opencode plugin add llama-sync@latest"
             echo '```'
             echo
-            echo "or pin this build: \`opencode plugin add llama-sync@${VERSION}\`"
+            echo "which auto-updates on opencode ≥ 2.4.0 (a newer build is installed and reloaded without a restart). Or pin this build: \`opencode plugin add llama-sync@${VERSION}\`"
             echo
             echo "## Commits"
             git log --no-merges --pretty=format:"- [%h](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/%H) %s (%an)" "$RANGE"

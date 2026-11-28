@@ -66,6 +66,7 @@ discovery path (a directory under a discovery path would load twice).
 
 ```bash
 opencode plugin add llama-sync            # npm
+opencode plugin add llama-sync@latest     # npm, auto-updating
 opencode plugin add github:mattzink/llama-sync   # or from git
 ```
 
@@ -99,9 +100,14 @@ If models never appear with a bare entry, check the log for
 inert` — the provider name doesn't match and the entry needs the
 object form above.
 
-Installed copies don't auto-update: OpenCode checks unpinned package
-plugins for newer versions at startup without installing them. To move
-to the newest build:
+**Keeping up to date.** An entry whose package spec names a moving
+target — `llama-sync@latest`, or a version range such as
+`llama-sync@^1.0.0` — updates itself on opencode ≥ 2.4.0: the runtime
+checks for a newer match at startup and every 24 hours, and installs
+and reloads it without a restart; if a new version fails to load, the
+previous one keeps running. A bare `llama-sync` entry (what
+`opencode plugin add llama-sync` writes) is checked and reported, but
+not installed — to move it:
 
 ```bash
 opencode plugin update llama-sync

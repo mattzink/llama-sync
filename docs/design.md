@@ -966,6 +966,16 @@ With a stored inventory, the models are seeded from storage at t = 0
 regardless — the pre-seed is what makes a restart show the inventory
 immediately.
 
+The supervisor loads plugins in the background, and the server answers
+provider/model endpoints without waiting for activation: right after
+startup those endpoints respond with whatever has loaded, so the
+inventory can be empty or partial until the first refresh publishes
+it. Long-lived clients reconcile on the `model.updated` event that
+`ctx.provider.reload()` emits on every republish; one-shot clients
+should wait on their side — poll the endpoint until the entry they
+need appears (the e2e readiness check, testing.md §3.1, does exactly
+this).
+
 The opencode supervisor takes an index-aligned prefix diff of the
 `plugins` array: **any** edit to it — including one that merely shifts an
 existing entry's index — re-activates the plugin (full teardown +
@@ -1025,11 +1035,12 @@ against the b11944 line)
 - V2 docs (plugins guide, providers guide, models → aliases/variants):
   [opencode.ai/v2/docs](https://opencode.ai/v2/docs)
 - [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin)
-  SDK (pinned `^2.0.20`) — the type definitions are the authoritative
+  SDK (pinned `2.4.2`) — the type definitions are the authoritative
   plugin API contract
-- [`anomalyco/opencode`](https://github.com/anomalyco/opencode) v2.0.20
+- [`anomalyco/opencode`](https://github.com/anomalyco/opencode) v2.4.2
   source — the plugin loader (`Host.resolve`, local-directory entry
-  resolution)
+  resolution) and the plugin supervisor (background activation,
+  version-following entries' self-update)
 
 **npm**
 

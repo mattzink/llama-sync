@@ -20,7 +20,7 @@ and the live-verification harness, see
 Endpoint and plugin-API facts are stated against llama.cpp **b11277**
 (commit `eae11d221`) and the pinned
 [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin)
-`^2.0.20` type definitions; where a fact depends on a newer build, the
+`2.4.2` type definitions; where a fact depends on a newer build, the
 build is named (the structured reasoning-effort fields are stated
 against the b11944 line that added them).
 
@@ -109,22 +109,30 @@ multi-service machines without any of that. Blocker: no current machine
 has two of them and the option surface stays flat; revisit if a real
 deployment asks for it.
 
+### 1.4 dflash-style siblings as model speeds
+
+The runtime catalog can mark a model as a *speed* of another:
+`Model.Info.experimental.speed` (`{ base, id, faster }`) names the
+same model served faster or slower, and clients with the
+`model_speeds` experimental flag enabled offer it as a speed of the
+base model — one entry in the picker with a speed selector — instead
+of a separate entry per tier. A router that serves one checkpoint
+through several presets (the dflash pattern: the same model through a
+second backend) maps one-to-one onto this: each base/sibling pair
+collapses into a single catalog entry with a speed, instead of two
+rows.
+
+Blockers: the field is marked experimental in the type definitions
+this repo pins ("may change without compatibility guarantees"), the
+client-side feature sits behind an experimental config flag, and
+publishing speed tiers changes what the picker shows — so adopting
+them needs an options-surface decision (per-model or global opt-in)
+in `src/map.ts`, not just a field mapping. Revisit when `model_speeds`
+stabilizes.
+
 ## 2. Items awaiting a decision
 
-### 2.1 Switch the dev entry to the published spec
-
-The npm package is published (`1.0.x`, CI-published on a daily
-schedule),
-but the live plugin entry on the development machine still loads the
-plugin from the **local checkout** (a `"package": "<local path>"`
-development entry — `docs/local.md` if present records the current one).
-Switching it to `"llama-sync"` (plus `opencode service restart`) moves
-that machine onto the registry build. It is a one-line edit,
-deliberately left to the user: the dev entry loads `src/` live (every
-edit picked up on reload), which is what development needs; the
-decision is when to stop developing from the checkout.
-
-### 2.2 The `includeUnloaded: true` default
+### 2.1 The `includeUnloaded: true` default
 
 The default (unloaded router presets stay visible **and** selectable)
 was chosen on the assumption that the router auto-loads on demand
