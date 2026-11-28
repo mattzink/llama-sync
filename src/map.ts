@@ -36,10 +36,14 @@ export interface DeriveContext {
   error: (msg: string) => void;
 }
 
-/** The endpoint exposes no display name: prettify the id (spaces, title case). */
+/**
+ * The endpoint exposes no display name: prettify the id (spaces, title
+ * case). Dots are kept — in model ids they mark version decimals ("3.8",
+ * "1.5b", "v0.2"), never word breaks; `-`, `_`, and whitespace break.
+ */
 export function prettify(id: string): string {
   return id
-    .split(/[-_.\s]+/)
+    .split(/[-_\s]+/)
     .filter(Boolean)
     .map((t) => t.charAt(0).toUpperCase() + t.slice(1))
     .join(" ");

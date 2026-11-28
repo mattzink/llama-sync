@@ -509,9 +509,11 @@ describe("cached vs fresh props: mapping is source-agnostic", () => {
 });
 
 describe("prettify", () => {
-  it("spaces + title case on - _ . and whitespace runs", () => {
-    expect(prettify("qwen3.8-27b-q5xl-dflash2")).toBe("Qwen3 8 27b Q5xl Dflash2");
-    expect(prettify("a__b..c---d")).toBe("A B C D");
+  it("spaces + title case on - _ and whitespace runs; dots stay (version decimals)", () => {
+    expect(prettify("qwen-3.8-27b")).toBe("Qwen 3.8 27b");
+    expect(prettify("mistral-7b-instruct-v0.2")).toBe("Mistral 7b Instruct V0.2");
+    expect(prettify("qwen3.8-27b-q5xl-dflash2")).toBe("Qwen3.8 27b Q5xl Dflash2");
+    expect(prettify("a__b---d")).toBe("A B D");
     expect(prettify("  spaced   out  ")).toBe("Spaced Out");
   });
 });

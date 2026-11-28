@@ -687,7 +687,7 @@ Every `Model.Info` property is either derived or explicitly left unset:
 | `id` *(required)* | `e.id` — the `/models` entry id (router: canonical name / preset alias; plain: the loaded model's name) |
 | `modelID` *(required)* | `e.id` (same as `id`); an alias entry uses the target's id instead (§6.3) |
 | `providerID` *(required)* | option `providerID` (default `"llamacpp"`) |
-| `name` *(required)* | `o.name` ?? prettified `e.id` (spaces, title case) — the endpoint exposes no display name |
+| `name` *(required)* | `o.name` ?? prettified `e.id` (spaces + title case on `-` / `_` / whitespace runs; dots are kept — in model ids they mark version decimals like `3.8` or `1.5b`, never word breaks) — the endpoint exposes no display name |
 | `variants` *(required)* | `o.variants` ?? (if `autoVariants` && `p` → derive, §6.2) ?? `defaults.variants` ([]) — then `o.extraVariants` merged in (§6.3) |
 | `time.released` *(required)* | `e.created * 1000` ?? 0 — `created` is Unix **seconds** and is list-build time in *both* modes, not a release date (§3.4); `time.released` is **milliseconds**. A display-only proxy |
 | `cost` *(required)* | `[]` — local service, no cost model |
