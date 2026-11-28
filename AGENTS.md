@@ -37,14 +37,18 @@ work: `docs/futures.md`; testing: `docs/testing.md`).
   `src/test/`). There is no build step and no E2E suite in CI; live
   verification is manual — a scratch opencode instance plus a local mock
   router (testing.md §3).
-- **Publishing**: CI only — the `publish` workflow
-  (`.github/workflows/publish.yml`) runs on **every push to `main`**:
-  typecheck + test, then `npm publish` of `1.0.<GITHUB_RUN_NUMBER>` via
-  npm trusted publishing (OIDC — no npm token or repo secret stored;
-  the one-time trusted-publisher setup is already done, see README →
-  Publishing). No release tags, no GitHub release. `prepublishOnly`
-  runs typecheck + tests as a guard. Do not run `npm publish` from a
-  shell.
+- **Publishing**: CI only — the trusted-publisher workflow
+  (`.github/workflows/release.yml`) runs on a daily schedule
+  (09:00 America/Denver) and on manual trigger; a release guard skips
+  the run when nothing has merged since the last release tag. It
+  publishes `<major>.<minor>.<n>` — `<n>` one past the highest patch
+  already published under that base on npm, so failed and skipped runs
+  leave no gaps — via npm trusted publishing (OIDC — no npm token or
+  repo secret stored; the one-time trusted-publisher setup is already
+  done, see README → Publishing), and creates a tagged GitHub release
+  (`v<version>`) with a short install pointer + the commits since the
+  previous release. `prepublishOnly` runs typecheck + tests as a guard.
+  Do not run `npm publish` from a shell.
 
 ## Critical Patterns
 
@@ -115,9 +119,9 @@ work: `docs/futures.md`; testing: `docs/testing.md`).
   never run `git commit`, `git push`, `git tag`, `git rebase`, or any
   other history-mutating git command. Prepare the working tree (stage
   nothing required — just make the changes), then tell the user exactly
-  what to commit and push. Publishing rides on the push itself (the
-  `publish` workflow runs on every push to main), so "ready to release"
-  = "working tree complete, user pushes to main".
+  what to commit and push. Releases ride on the workflow's daily
+  schedule (or a manual trigger), not on the push itself, so "ready to
+  release" = "working tree complete, user pushes".
 - `npm publish` is CI-only as well; do not run it from a shell.
 
 ### Environment boundaries

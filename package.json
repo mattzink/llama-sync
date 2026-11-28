@@ -1,7 +1,7 @@
 {
   "name": "llama-sync",
   "version": "1.0.0",
-  "description": "OpenCode V2 plugin: dynamic model inventory for custom OpenAI-compatible (llama.cpp) providers",
+  "description": "OpenCode V2 plugin: dynamic model inventory for llama.cpp providers",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

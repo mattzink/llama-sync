@@ -1,0 +1,165 @@
+name: Create release
+
+on:
+  # One release per day, not one per push: with external contributor PRs
+  # merging, a push-time release would flood the release feed (and npm)
+  # with mid-cycle churn. The schedule publishes everything merged since
+  # the last release; `workflow_dispatch` ships an urgent fix now (it goes
+  # through the same guard — a trigger with nothing new since the last
+  # release publishes nothing). Schedule crons run in UTC unless given an
+  # IANA `timezone`; `America/Denver` keeps the run at 09:00 local across
+  # DST.
+  schedule:
+    - cron: "0 9 * * *"
+      timezone: "America/Denver"
+  workflow_dispatch:
+
+# Publishes must land in commit order: `latest` tracks the highest
+# published version, and a stale build that finishes after a newer one
+# must not win the tag. Queue concurrent runs (a scheduled run overlapped
+# by a manual trigger — never cancel them).
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# Trusted publishing (OIDC): the npm CLI exchanges the OIDC token GitHub
+# mints for this specific run of this specific workflow file for a
+# short-lived publish credential — no npm token or repo secret is stored.
+# The publisher is registered on npmjs.com (llama-sync → Package
+# settings → Trusted publishers: GitHub Actions, mattzink/llama-sync,
+# release.yml, allow `npm publish`). Requires npm CLI >= 11.5.1 /
+# Node >= 22.14 (both satisfied by the mise-managed toolchain).
+permissions:
+  id-token: write
+  # contents: write — the release step tags + creates a GitHub release for
+  # every published build (softprops/action-gh-release).
+  contents: write
+
+jobs:
+  create_release:
+    name: Create release
+    runs-on: ubuntu-latest
+    steps:
+      # Full clone: the release guard resolves the previous release tag
+      # and counts the commits since it; the release-notes step logs that
+      # range.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # A release covers every commit since the last release tag (this
+      # workflow tags each published build). An empty day, or a manual
+      # trigger right after a release, stops here — before install,
+      # typecheck, or test.
+      - name: Release guard
+        id: guard
+        run: |
+          LAST=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          echo "last-tag=${LAST}" >> "$GITHUB_OUTPUT"
+          if [ -z "$LAST" ] || [ "$(git rev-list "${LAST}..HEAD" --count)" -gt 0 ]; then
+            echo "New commits since ${LAST:-the first release} — releasing."
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No commits since ${LAST} — nothing to release."
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Node 26 + pnpm (via packageManager) per mise.toml. No `version`
+      # input: the action defaults to the newest stable mise release at
+      # least 24 h old ("latest" is NOT a magic value — it would be
+      # interpolated literally into the release download URL).
+      - uses: jdx/mise-action@v5
+        if: steps.guard.outputs.released == 'true'
+
+      - name: Install
+        if: steps.guard.outputs.released == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        if: steps.guard.outputs.released == 'true'
+        run: pnpm typecheck
+
+      - name: Test
+        if: steps.guard.outputs.released == 'true'
+        run: pnpm test
+
+      - name: Compute version
+        id: version
+        if: steps.guard.outputs.released == 'true'
+        # major.minor from package.json (the in-repo base) plus one past
+        # the highest patch already published under that prefix on npm,
+        # e.g. last published 1.0.7 -> 1.0.8. The patch comes from the
+        # registry, not this workflow's run number, so failed and skipped
+        # runs consume nothing and the published sequence has no gaps;
+        # the registry lookup is also what keeps a queued run from
+        # computing a number a run ahead of it already shipped.
+        run: |
+          BASE=$(node -p "require('./package.json').version" | cut -d. -f1,2)
+          NAME=$(node -p "require('./package.json').name")
+          LAST=$(npm view "$NAME" versions --json 2>/dev/null | node -e '
+            let versions = [];
+            try {
+              const parsed = JSON.parse(require("fs").readFileSync(0, "utf8"));
+              if (Array.isArray(parsed)) versions = parsed;
+            } catch {}
+            const prefix = process.argv[1] + ".";
+            const patches = versions
+              .filter((v) => v.startsWith(prefix))
+              .map((v) => Number(v.slice(prefix.length)))
+              .filter(Number.isInteger);
+            console.log(patches.length === 0 ? 0 : Math.max(...patches));
+          ' "$BASE")
+          echo "version=${BASE}.$((LAST + 1))" >> "$GITHUB_OUTPUT"
+
+      - name: Set version
+        if: steps.guard.outputs.released == 'true'
+        run: pnpm version "${{ steps.version.outputs.version }}" --no-git-tag-version
+
+      - name: Publish
+        if: steps.guard.outputs.released == 'true'
+        # `npm publish` (not `pnpm publish`): the npm CLI is what detects
+        # the OIDC environment and performs the token exchange. Unscoped
+        # name: public by default, no --access flag needed. prepublishOnly
+        # re-runs typecheck and tests as a final gate.
+        run: npm publish
+
+      - name: Write release notes
+        if: steps.guard.outputs.released == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          LAST_TAG: ${{ steps.guard.outputs.last-tag }}
+        run: |
+          # One release per published build: a short pointer to the install
+          # instructions plus every commit since the last release tag (the
+          # schedule/dispatch events carry no push before-commit to range
+          # from). --no-merges drops the merge commits from the list while
+          # crediting each author — external contributors included.
+          if [ -n "$LAST_TAG" ]; then
+            RANGE="${LAST_TAG}..${GITHUB_SHA}"
+          else
+            # No release tag at all (a fresh repo): list the release
+            # commit alone.
+            RANGE="${GITHUB_SHA}~1..${GITHUB_SHA}"
+          fi
+          {
+            echo "llama-sync \`${VERSION}\` — dynamic model inventory for llama.cpp providers, published to npm."
+            echo
+            echo "**Install** ([README — Install](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/README.md#install)):"
+            echo
+            echo '```bash'
+            echo "opencode plugin add llama-sync"
+            echo '```'
+            echo
+            echo "or pin this build: \`opencode plugin add llama-sync@${VERSION}\`"
+            echo
+            echo "## Commits"
+            git log --no-merges --pretty=format:"- [%h](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/%H) %s (%an)" "$RANGE"
+            echo
+          } > release-notes.md
+
+      - name: Create release
+        if: steps.guard.outputs.released == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          body_path: release-notes.md

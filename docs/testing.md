@@ -79,9 +79,11 @@ false — since the unit layer runs against no live plain server.
   magic value and would be interpolated literally into the release
   download URL), then `pnpm install --frozen-lockfile`, typecheck,
   `vitest run`.
-- **Publishing gate** (`.github/workflows/publish.yml`, on push to
-  `main`): the same install/typecheck/test gate, then version
-  computation and `npm publish` via trusted publishing — see the
+- **Release gate** (`.github/workflows/release.yml`, on a daily
+  schedule and manual trigger): a release guard (skip when nothing has
+  merged since the last release tag), then the same
+  install/typecheck/test gate, then version computation and
+  `npm publish` via trusted publishing — see the
   [README](../README.md) (Publishing).
 - There is no build step and no E2E suite in CI; live verification
   (§3) is manual.

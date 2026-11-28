@@ -113,7 +113,8 @@ deployment asks for it.
 
 ### 2.1 Switch the dev entry to the published spec
 
-The npm package is published (`1.0.x`, CI-published on push to main),
+The npm package is published (`1.0.x`, CI-published on a daily
+schedule),
 but the live plugin entry on the development machine still loads the
 plugin from the **local checkout** (a `"package": "<local path>"`
 development entry — `docs/local.md` if present records the current one).

@@ -238,13 +238,23 @@ requires it.
 
 ## Publishing
 
-Publishing is automated. Every push to `main` runs the `publish`
-workflow, which typechecks, tests, and — on success — publishes
-`1.0.<n>` to npm, where `<n>` is the workflow's build number
-(`GITHUB_RUN_NUMBER`). The `major.minor` base is read from
-`package.json` (currently `1.0.0`); bump it manually to move builds to
-a new base (e.g. `1.1.0` → `1.1.<n>`). Builds that fail before
-publishing leave gaps in the sequence.
+The published package is [`llama-sync` on
+npm](https://www.npmjs.com/package/llama-sync).
+
+Publishing is CI-only, on a **daily schedule** (09:00 America/Denver)
+with a manual trigger (Actions tab → *Create release* → *Run workflow*)
+for urgent releases — a push to `main` no longer publishes on its own,
+so merged PRs don't each get a release. Each run first guards on
+commits since the last release tag and skips if there are none.
+
+The version is `<major>.<minor>.<n>`: the `major.minor` base is read
+from `package.json` (currently `1.0.0`), and `<n>` is one past the
+highest patch already published under that base on npm (e.g. last
+published `1.0.7` → `1.0.8`) — failed and skipped runs consume nothing,
+so the sequence has no gaps. Bump the base in `package.json` manually
+to move builds to a new base (e.g. `1.1.0` → first build `1.1.1`).
+Each published build is `npm publish`ed and tagged `v<version>` as a
+GitHub release listing the commits since the previous one.
 
 The workflow publishes via npm
 [trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC):
@@ -257,7 +267,7 @@ stored anywhere. The one-time setup (already done for this repo):
    trusted publisher can be configured.
 2. npmjs.com → `llama-sync` → **Package settings → Trusted publishers
    → Add**: GitHub Actions, the account that owns the repository,
-   repository `llama-sync`, workflow filename `publish.yml` — and tick
+   repository `llama-sync`, workflow filename `release.yml` — and tick
    **Allow `npm publish`** (configurations created after 2026-09-03
    default to *staged* publishing only, which would leave every build
    awaiting manual approval).

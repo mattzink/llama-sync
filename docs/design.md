@@ -100,7 +100,9 @@ llama-sync/
 │   └── local.md                # machine-specific env (git-ignored, optional)
 ├── .github/workflows/
 │   ├── ci.yml                  # typecheck + unit tests on push/PR
-│   └── publish.yml             # npm publish on push to main (trusted publishing)
+│   └── release.yml             # scheduled release: typecheck + test
+│                               #   gate, npm publish (trusted
+│                               #   publishing), tagged GitHub release
 ├── scripts/
 │   └── e2e-oc-server.mjs       # live-verification scratch lifecycle:
 │                               #   start/reuse/stop/wipe the isolated
