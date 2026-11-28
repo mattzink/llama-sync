@@ -70,7 +70,7 @@ false — since the unit layer runs against no live plain server.
   `noUncheckedSideEffectImports`, `erasableSyntaxOnly`),
   `module`/`moduleResolution` `NodeNext`, target/lib `ES2022`,
   `noUncheckedIndexedAccess`, `skipLibCheck`, `noEmit`.
-- **Toolchain**: Node 26 + pnpm from [`mise.toml`](../mise.toml)
+- **Toolchain**: Node + pnpm from [`mise.toml`](../mise.toml)
   (pnpm adopted from `package.json`'s `packageManager` field);
   `mise install` provisions it.
 - **CI** (`.github/workflows/ci.yml`, on push to `main` and on PRs):

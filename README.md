@@ -248,7 +248,7 @@ so merged PRs don't each get a release. Each run first guards on
 commits since the last release tag and skips if there are none.
 
 The version is `<major>.<minor>.<n>`: the `major.minor` base is read
-from `package.json` (currently `1.0.0`), and `<n>` is one past the
+from `package.json`, and `<n>` is one past the
 highest patch already published under that base on npm (e.g. last
 published `1.0.7` → `1.0.8`) — failed and skipped runs consume nothing,
 so the sequence has no gaps. Bump the base in `package.json` manually

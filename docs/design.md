@@ -79,13 +79,13 @@ plugin manages the *inventory*, not request behavior; no retention of the
 
 ```text
 llama-sync/
-├── mise.toml                   # dev tooling: node 26; pnpm adopted from
+├── mise.toml                   # dev tooling: node; pnpm adopted from
 │                               #   package.json `packageManager`;
 │                               #   node_modules/.bin on PATH; `setup` task
 ├── package.json                # name: llama-sync, type: module,
 │                               #   exports { ".": "./src/index.ts" },
-│                               #   packageManager: pnpm@12.4.2,
-│                               #   deps: { "@opencode/plugin": "^2.0.20" }
+│                               #   packageManager (pnpm), and the
+│                               #   @opencode/plugin dependency
 ├── pnpm-lock.yaml
 ├── tsconfig.json               # strict, NodeNext, ES2022, noEmit for checks
 ├── .gitignore
