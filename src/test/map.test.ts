@@ -4,6 +4,7 @@ import {
   buildInventory,
   deriveModel,
   deriveVariants,
+  filterExcluded,
   mergeExtras,
   prettify,
   selectProps,
@@ -426,6 +427,44 @@ describe("aliases", () => {
     const entries = [unloadedEntry()];
     const models = buildInventory(entries, new Map(), opts({ includeUnloaded: false, aliases: o.aliases }), dctx());
     expect(models).toEqual([]); // target hidden → alias skipped
+  });
+});
+
+describe("exclusion filter (excludeModels)", () => {
+  const mk = (id: string): ModelEntry => entry(id);
+  const ids = (es: readonly ModelEntry[]): string[] => es.map((e) => e.id);
+
+  it("null pattern keeps every entry (order preserved)", () => {
+    expect(ids(filterExcluded([mk("a"), mk("b")], null))).toEqual(["a", "b"]);
+  });
+
+  it("default pattern drops the models-- prefix, keeps everything else", () => {
+    const es = [mk("qwen3.8-27b"), mk("models--org--repo"), mk("models--x"), mk("inkling")];
+    expect(ids(filterExcluded(es, BUILTIN_OPTIONS.excludeModels))).toEqual(["qwen3.8-27b", "inkling"]);
+  });
+
+  it("custom pattern; .test semantics (unanchored = substring match)", () => {
+    const es = [mk("qwen-a"), mk("mistral-7b"), mk("qwenb-extra")];
+    expect(ids(filterExcluded(es, "^qwen"))).toEqual(["mistral-7b"]);
+    expect(ids(filterExcluded(es, "qwen"))).toEqual(["mistral-7b"]);
+  });
+
+  it("excluded entries are absent from the inventory; an alias targeting one is skipped (one warn, no error)", () => {
+    const es = [
+      entry("qwen3.8-27b-q5xl-dflash2", { status: { value: "loaded", args: [] } }),
+      entry("models--org--repo"),
+    ];
+    const o = opts({ aliases: { "m-alias": "models--org--repo" } });
+    const ctx = dctx();
+    const models = buildInventory(filterExcluded(es, o.excludeModels), new Map(), o, ctx);
+    expect(models.map((m) => m.id)).toEqual(["qwen3.8-27b-q5xl-dflash2"]);
+    expect(ctx.warnings.some((w) => w.includes("m-alias"))).toBe(true);
+    expect(ctx.errors).toEqual([]);
+  });
+
+  it("a pattern matching no id keeps the full list", () => {
+    const es = [mk("a"), mk("b")];
+    expect(ids(filterExcluded(es, "^zzz"))).toEqual(["a", "b"]);
   });
 });
 

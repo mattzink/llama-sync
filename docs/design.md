@@ -144,7 +144,7 @@ and are unaffected.
 | `src/discover.ts` | `GET {baseURL}{modelsPath}` fetch + defensive parse into the minimal `ModelEntry` projection; the shared bounded `fetchHttp` helper; `--ctx-size` extraction; status classification and the props-call gate | pure (fetch injected) |
 | `src/props.ts` | `GET {rootURL}{propsPath}` fetch + **whitelist parse** into the `ModelProps` projection (the jinja template never survives); the structured effort-level read of §6.2; the props-cache merge/evict/validate helpers | pure (fetch injected) |
 | `src/sse.ts` | SSE frame parser, event validation, burst-coalescing scheduler (`createScheduler`), reconnect backoff schedule, connect-outcome classification (404/405 → disabled) | pure |
-| `src/map.ts` | `buildInventory`: each `ModelEntry` (+ props projection + options) → `Model.Info` via the derivation chain of [§6](#6-mapping-to-modelinfo); aliases; `selectProps` (fresh ▸ cached ▸ null) | pure |
+| `src/map.ts` | `buildInventory`: each `ModelEntry` (+ props projection + options) → `Model.Info` via the derivation chain of [§6](#6-mapping-to-modelinfo); aliases; the `excludeModels` filter (`filterExcluded`, §7.2); `selectProps` (fresh ▸ cached ▸ null) | pure |
 | `src/options.ts` | `resolveOptions`: `ctx.options` ▸ `options.jsonc` sibling ▸ built-in defaults, per top-level key, with validation and non-throwing fallbacks; the tiny JSONC stripper | pure |
 | `src/hash.ts` | `canonicalHash` over the inventory projection, `stableStringify`, `sha256Hex` | pure |
 
@@ -245,6 +245,15 @@ single-instance server returns a leaner entry (no `status`, no
 
 (Plain single-instance responses additionally carry a legacy top-level
 `models` array, Ollama style; the plugin reads `data[]` only.)
+
+`source` distinguishes entries defined in the preset file (`"preset"`)
+from entries the router's models-directory scan discovers
+(`"models_dir"`): the scan registers each subdirectory of the models
+directory under its own name, and llama.cpp's Hugging Face cache layout
+names its directories `models--<org>--<repo>`, so a model stored in an HF
+cache directory appears with that prefix — discovered models the preset
+file does not define. The parser drops `source` in the projection; the
+`excludeModels` default (§7.2) keys off the name prefix instead.
 
 The parser retains a **minimal projection** (`ModelEntry`): `id`,
 `aliases`, `tags`, `created`, `status{value, args}` (router-only),
@@ -582,8 +591,12 @@ runs.
    `AbortController` timeout (`timeoutMs`, default 5000). `baseURL` is
    the target provider's `settings.baseURL`, read from its own config
    entry and **re-read on every poll** (§7.1).
-2. **Parse** `data[]` (defensive: non-array/missing → the whole refresh
-   fails, last-good kept, step 9).
+2. **Parse + filter** `data[]` (defensive: non-array/missing → the whole
+   refresh fails, last-good kept, step 9), then drop entries whose id
+   matches `excludeModels` (§7.2): an excluded id is treated as absent
+   for the rest of the refresh — no props call, no props-cache entry (a
+   stale one is evicted in step 4), and an alias targeting it is skipped
+   with the target-absent warn (§6.3).
 3. **Props for eligible entries.** For each entry whose `status.value` is
    `loaded` or `sleeping` — or that has **no `status` field at all**
    (plain single-instance server: loaded by construction, §3.4) —
@@ -856,6 +869,15 @@ the [README](../README.md). The keys with real semantics behind them:
 - `propsCache` — persistence of the last-known props projection so
   unloaded models keep their derived values (§8); `false` sends them
   back to defaults on every poll.
+- `excludeModels` — a JS regex source matched against the discovered
+  model id (`.test` semantics, no anchors added); `null` disables the
+  filter. Matching entries are excluded from the inventory entirely: no
+  props call, no props-cache entry, and an alias targeting one is
+  skipped (§5 step 2). The default `^models--` hides the ids the
+  router's models-directory scan assigns to models it discovers outside
+  the preset file (§3.1): the scan registers a subdirectory under its
+  own name, and the Hugging Face cache layout names those
+  `models--<org>--<repo>`.
 - `autoVariants` / `variantReasoningEfforts` / `noThinkVariant` — the
   variant-derivation knobs of §6.2.
 
@@ -986,7 +1008,10 @@ against the b11944 line)
 
 - Server source: `tools/server/server-models.cpp` (router model manager,
   `/props` proxy, `notify_sse` sites), `server-context.cpp` (plain
-  `/props` handler, sleep exemption), `server.cpp` (route tables)
+  `/props` handler, sleep exemption), `server.cpp` (route tables),
+  `common/preset.cpp` (the models-directory scan: subdirectories are
+  registered under their own names, §3.1), `common/hf-cache.cpp` (the
+  `models--<org>--<repo>` cache-directory prefix, §3.1)
 - Server README: sleeping on idle, `--sse-ping-interval`, `--api-key`
 - b11944 and later: `reasoning_effort_levels` and
   `reasoning_effort_rejected` in `chat_template_caps`

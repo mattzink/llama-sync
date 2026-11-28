@@ -9,6 +9,11 @@
  * auth or package/family identity). Mapping is source-agnostic: it cannot
  * tell fresh props from validated cached props (deliberate — option
  * changes re-apply to cached values on the next poll).
+ *
+ * Also holds the inventory exclusion filter (filterExcluded): the caller
+ * applies it to the fetched list before any props work, so an excluded id
+ * is treated as absent for the whole refresh — no props call, no
+ * props-cache entry (stale ones evict), aliases targeting it skipped.
  */
 
 import { Model, Provider } from "@opencode/plugin";
@@ -246,6 +251,17 @@ export function deriveModel(
     outputModalities,
     enabled,
   });
+}
+
+/**
+ * Drop entries whose id matches the exclusion pattern (a JS regex source,
+ * matched with .test semantics — no anchors are added, so a `^` is what
+ * pins a prefix). A null pattern keeps every entry.
+ */
+export function filterExcluded(entries: readonly ModelEntry[], pattern: string | null): ModelEntry[] {
+  if (pattern === null) return [...entries];
+  const re = new RegExp(pattern);
+  return entries.filter((e) => !re.test(e.id));
 }
 
 /**

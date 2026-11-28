@@ -22,6 +22,15 @@
   // "includeUnloaded": true,
   // "disableUnloaded": false,
 
+  // Exclude by name: discovered ids matching this regex (a JS regex source;
+  // .test semantics, no anchors added) are never registered — no props
+  // calls, no props-cache entries, and aliases targeting them are skipped.
+  // The default hides the models--… ids the router assigns to models it
+  // discovers in the models directory rather than in the preset file (the
+  // Hugging Face cache layout names them models--<org>--<repo>).
+  // null disables the filter.
+  // "excludeModels": "^models--",
+
   // Poll interval (safety net with SSE on; sole trigger with SSE off / plain
   // servers).
   // "refreshMs": 30000,

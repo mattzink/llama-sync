@@ -595,7 +595,7 @@ async function startFresh() {
 
 // ── main ─────────────────────────────────────────────────────────────────
 
-const running = pidOnPort(opts.port);
+let running = pidOnPort(opts.port);
 let reused = false;
 let pw = null;
 let pid = null;
@@ -606,6 +606,9 @@ if (opts.restart && running) {
     fail(2, `pid ${running.pid} (${running.name}) on :${opts.port} is not a scratch under ${opts.scratch} — stop it manually`);
   }
   stopAll();
+  // stopAll left the port free and the pid dead (isScratchProcess cannot
+  // read a dead process's environ) — continue into a fresh start.
+  running = null;
 }
 
 if (running) {

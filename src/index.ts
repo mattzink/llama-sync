@@ -30,6 +30,7 @@ import {
 import { canonicalHash } from "./hash.js";
 import {
   buildInventory,
+  filterExcluded,
   selectProps,
   type DeriveContext,
 } from "./map.js";
@@ -212,20 +213,23 @@ export default Plugin.define({
           return;
         }
 
-        // 1. model list
+        // 1. model list (excludeModels filters at the parse boundary: an
+        //    excluded id is absent for the rest of the refresh — no props
+        //    call, no props-cache entry, stale cache entries evict)
         const listUrl = joinUrl(prov.baseURL, opts.modelsPath);
         const fetched = await fetchModels(listUrl, prov.headers, opts.timeoutMs);
         if (fetched === null) {
           warn(`GET ${listUrl} failed; keeping last good inventory`);
           return;
         }
+        const entries = filterExcluded(fetched, opts.excludeModels);
 
         // 2. props for eligible entries (concurrency 2)
         const root = rootUrl(prov.baseURL);
         const persisted: PropsCache = opts.propsCache ? await loadPropsCache(ctx, warn) : {};
         const freshProps = new Map<string, ModelProps>();
         const calls: { entry: ModelEntry; url: string }[] = [];
-        for (const e of fetched) {
+        for (const e of entries) {
           const call = propsCall(e, opts);
           if (!call) continue;
           const autoload = call.autoload ? "true" : "false";
@@ -251,7 +255,7 @@ export default Plugin.define({
           }
         }
         const ctxSizes = new Map<string, number | null>();
-        for (const e of fetched) ctxSizes.set(e.id, e.status ? ctxSizeFromArgs(e.status.args) : null);
+        for (const e of entries) ctxSizes.set(e.id, e.status ? ctxSizeFromArgs(e.status.args) : null);
         const validated = evictAndValidate(persisted, ctxSizes);
         if (validated.dirty) dirty = true;
         const cache = validated.cache;
@@ -265,11 +269,11 @@ export default Plugin.define({
 
         // 4. map + publish on change only
         const propsFor = new Map<string, ModelProps>();
-        for (const e of fetched) {
+        for (const e of entries) {
           const p = selectProps(e.id, freshProps, cache);
           if (p) propsFor.set(e.id, p);
         }
-        const models = buildInventory(fetched, propsFor, opts, dctx);
+        const models = buildInventory(entries, propsFor, opts, dctx);
         const hash = canonicalHash(models);
         if (hash === lastHash) return;
         lastHash = hash;

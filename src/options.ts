@@ -46,6 +46,13 @@ export interface Options {
   propsPath: string;
   includeUnloaded: boolean;
   disableUnloaded: boolean;
+  /**
+   * JS regex source matched against the discovered model id: entries that
+   * match are excluded from the inventory entirely (no props calls, no
+   * props-cache entries, aliases targeting them skipped). null = no
+   * exclusion.
+   */
+  excludeModels: string | null;
   refreshMs: number;
   sse: boolean;
   timeoutMs: number;
@@ -65,6 +72,11 @@ export const BUILTIN_OPTIONS: Options = {
   propsPath: "/props",
   includeUnloaded: true,
   disableUnloaded: false,
+  // The router's models-directory scan registers a subdirectory under its
+  // own name; llama.cpp's Hugging Face cache layout names those directories
+  // `models--<org>--<repo>`, so models discovered outside the preset file
+  // appear with that prefix.
+  excludeModels: "^models--",
   refreshMs: 30000,
   sse: true,
   timeoutMs: 5000,
@@ -94,6 +106,20 @@ const isStrArray = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((x) => typeof x === "string");
 const isPropForUnloaded = (v: unknown): v is "never" | "autoload" =>
   v === "never" || v === "autoload";
+
+/** A JS regex source that compiles. */
+const isRegexSource = (v: unknown): v is string => {
+  if (typeof v !== "string") return false;
+  try {
+    new RegExp(v);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** excludeModels value: a compilable regex source, or explicit null (no exclusion). */
+const isExclusion = (v: unknown): v is string | null => v === null || isRegexSource(v);
 
 /**
  * Tiny JSONC stripper: removes // and /* … *\/ comments (string-aware) and
@@ -320,12 +346,24 @@ export function resolveOptions(
   else if (ctxEfforts === null) variantReasoningEfforts = null;
   else if (efforts !== undefined && isStrArray(efforts)) variantReasoningEfforts = [...efforts];
 
+  // Same shape as variantReasoningEfforts (null = feature off), with the
+  // difference that an explicit file null is honored too: the sibling file
+  // is the user's own, and "no exclusion" is a value, not an absence.
+  let excludeModels: string | null = BUILTIN_OPTIONS.excludeModels;
+  const ctxExclusion = ctx["excludeModels"];
+  if (ctxExclusion !== undefined && isExclusion(ctxExclusion)) excludeModels = ctxExclusion;
+  else {
+    const fileExclusion = file["excludeModels"];
+    if (fileExclusion !== undefined && isExclusion(fileExclusion)) excludeModels = fileExclusion;
+  }
+
   return {
     providerID: pick("providerID", isString, BUILTIN_OPTIONS.providerID),
     modelsPath: pick("modelsPath", isString, BUILTIN_OPTIONS.modelsPath),
     propsPath: pick("propsPath", isString, BUILTIN_OPTIONS.propsPath),
     includeUnloaded: pick("includeUnloaded", isBool, BUILTIN_OPTIONS.includeUnloaded),
     disableUnloaded: pick("disableUnloaded", isBool, BUILTIN_OPTIONS.disableUnloaded),
+    excludeModels,
     refreshMs: pick("refreshMs", isPosInt, BUILTIN_OPTIONS.refreshMs),
     sse: pick("sse", isBool, BUILTIN_OPTIONS.sse),
     timeoutMs: pick("timeoutMs", isPosInt, BUILTIN_OPTIONS.timeoutMs),

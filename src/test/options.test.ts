@@ -63,6 +63,7 @@ describe("resolveOptions: precedence ctx ▸ file ▸ built-in", () => {
       propsPath: "/p",
       includeUnloaded: false,
       disableUnloaded: true,
+      excludeModels: "^ctx-excl",
       refreshMs: 1000,
       sse: false,
       timeoutMs: 250,
@@ -77,6 +78,7 @@ describe("resolveOptions: precedence ctx ▸ file ▸ built-in", () => {
     expect(o.propsPath).toBe("/p");
     expect(o.includeUnloaded).toBe(false);
     expect(o.disableUnloaded).toBe(true);
+    expect(o.excludeModels).toBe("^ctx-excl");
     expect(o.refreshMs).toBe(1000);
     expect(o.sse).toBe(false);
     expect(o.timeoutMs).toBe(250);
@@ -220,6 +222,28 @@ describe("resolveOptions: aliases and variantReasoningEfforts", () => {
   });
 });
 
+describe("resolveOptions: excludeModels (regex source, null disables)", () => {
+  it("default is the models-- prefix", () => {
+    expect(resolveOptions({}, null).excludeModels).toBe("^models--");
+  });
+
+  it("ctx beats file; file beats built-in", () => {
+    expect(resolveOptions({ excludeModels: "^a" }, JSON.stringify({ excludeModels: "^b" })).excludeModels).toBe("^a");
+    expect(resolveOptions({}, JSON.stringify({ excludeModels: "^b" })).excludeModels).toBe("^b");
+  });
+
+  it("explicit null disables (ctx and file)", () => {
+    expect(resolveOptions({ excludeModels: null }, JSON.stringify({ excludeModels: "^b" })).excludeModels).toBeNull();
+    expect(resolveOptions({}, JSON.stringify({ excludeModels: null })).excludeModels).toBeNull();
+  });
+
+  it("invalid values fall back: ctx → file → built-in (no throw)", () => {
+    expect(resolveOptions({ excludeModels: "[" }, JSON.stringify({ excludeModels: "^ok" })).excludeModels).toBe("^ok");
+    expect(resolveOptions({ excludeModels: "[" }, JSON.stringify({ excludeModels: "(" })).excludeModels).toBe("^models--");
+    expect(resolveOptions({ excludeModels: 42 }, JSON.stringify({ excludeModels: {} })).excludeModels).toBe("^models--");
+  });
+});
+
 describe("Options type surface", () => {
   it("built-in defaults are stable", () => {
     expect(BUILTIN_OPTIONS).toMatchObject({
@@ -228,6 +252,7 @@ describe("Options type surface", () => {
       propsPath: "/props",
       includeUnloaded: true,
       disableUnloaded: false,
+      excludeModels: "^models--",
       refreshMs: 30000,
       sse: true,
       timeoutMs: 5000,
