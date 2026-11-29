@@ -107,8 +107,9 @@ node scripts/e2e-oc-server.mjs --stop | --wipe            # tear it down
 ```
 
 It brings up `opencode serve --service` on a loopback port under a
-**private XDG tree** (scratch root `/tmp/llama-sync` by default,
-`--scratch` to move it) and writes a single plugin entry — this repo
+**private XDG tree** (scratch root `tmp/e2e-oc-server` at the repo root
+by default — the gitignored `tmp` directory — `--scratch` to move it)
+and writes a single plugin entry — this repo
 as a local-directory entry, exactly what a development install looks
 like. By default the config has **no providers section**: the plugin
 provisions the provider record itself from its options

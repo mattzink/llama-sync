@@ -145,7 +145,8 @@ the source of truth for *why* the code is shaped the way it is
   never on the daily service. The scratch is managed by
   `scripts/e2e-oc-server.mjs` and may be started, reloaded, and killed
   freely.
-- Scratch state goes under `/tmp/`, never in tracked directories.
+- Scratch state goes under the gitignored `tmp/` directory at the repo
+  root, never in tracked directories.
 
 ### Local environment (git-ignored)
 

@@ -59,7 +59,9 @@
  *   node scripts/e2e-oc-server.mjs (--stop | --wipe)          # no provider
  *                                                               argument
  *
- *   --scratch <dir>       scratch root (default /tmp/llama-sync)
+ *   --scratch <dir>       scratch root (default <repo>/tmp/e2e-oc-server,
+ *                         the gitignored `tmp` directory at the repo
+ *                         root)
  *   --port <n>            opencode port (default 8090, loopback only)
  *   --mock-port <n>       mock router port (default 8091)
  *   --props <file>        mock props payload (default: the repo's
@@ -112,10 +114,12 @@ const has = (name) => argv.includes(name);
 if (has("--serve-mock")) {
   // Internal: the detached mock-router child (spawned by the parent with
   // --port/--props/--log plus the scratch XDG homes in its environment).
+  const mockReqLogPath = arg("--log", path.join(REPO_ROOT, "tmp", "mock-requests.log"));
+  fs.mkdirSync(path.dirname(mockReqLogPath), { recursive: true });
   runMockServer(
     Number(arg("--port", "8091")),
     arg("--props", DEFAULT_PROPS),
-    arg("--log", path.join(os.tmpdir(), "mock-requests.log")),
+    mockReqLogPath,
   );
   // The server keeps the event loop alive; suspend here so none of the
   // parent's argv validation below runs.
@@ -123,7 +127,7 @@ if (has("--serve-mock")) {
 }
 
 const opts = {
-  scratch: arg("--scratch", "/tmp/llama-sync"),
+  scratch: arg("--scratch", path.join(REPO_ROOT, "tmp", "e2e-oc-server")),
   port: Number(arg("--port", "8090")),
   mockPort: Number(arg("--mock-port", "8091")),
   props: arg("--props", DEFAULT_PROPS),
