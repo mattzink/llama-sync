@@ -1,18 +1,30 @@
 /**
  * Plugin option resolution: ctx.options ▸ options.jsonc sibling file ▸
- * built-in defaults.
+ * built-in defaults, per provider.
  *
- * Resolution is per top-level key (shallow): a key's value comes from the
- * highest-priority source that provides a valid value for it. Two keys are
- * merged per leaf instead, because a partial user entry must not clobber
- * built-in sub-values:
+ * The options object is a map from provider id to that provider's options —
+ * one plugin entry manages every provider in the map. A bare string value
+ * is shorthand for `{ url }`.
+ *
+ * Legacy form: an object with a string `providerID` key is read as one
+ * provider's entry — the id from that key, the remaining keys as its
+ * options — so option sets written before the map form keep working. The
+ * detection is per source, so a legacy file and a map-form ctx.options (or
+ * vice versa) both resolve.
+ *
+ * Per provider, resolution is per key (shallow): a key's value comes from
+ * the highest-priority source that provides a valid value for it. A few
+ * object-valued keys merge per leaf instead, because a partial user entry
+ * must not clobber the other source's sub-values:
+ *   - `headers`: per header key (ctx ▸ file)
  *   - `defaults`: built-in ▸ file ▸ ctx, per leaf (limit.context, …)
  *   - `overrides`: per model id, then per field (ctx ▸ file)
  *   - `aliases`: per alias key (ctx ▸ file)
  *
  * Invalid values for a key fall back to the next source (no throw), except
  * a malformed JSONC file, which throws so the caller can log and re-resolve
- * without it.
+ * without it. A provider entry whose value is neither a string nor an
+ * object is skipped entirely.
  */
 
 export interface VariantInput {
@@ -40,8 +52,26 @@ export interface ModelDefaults {
   variants: VariantInput[];
 }
 
-export interface Options {
-  providerID: string;
+/**
+ * Per-provider options as written by the user. The provider id is the map
+ * key, not a field — the resolved effective options add it as
+ * `providerID` (`Options`).
+ */
+export interface ProviderOptions {
+  /**
+   * The service's base URL (http/https). The root form (no trailing /v1)
+   * is canonical — llama.cpp serves /props and /models/sse at the root —
+   * and a trailing /v1 is tolerated and stripped where needed. Null: the
+   * provider record's settings.baseURL (a user config entry) is the URL
+   * source instead.
+   */
+  url: string | null;
+  /**
+   * Headers sent on the plugin's own requests — and, via the provider
+   * record the plugin provisions, on OpenCode's chat requests too. E.g.
+   * `Authorization` for a router behind `--api-key`.
+   */
+  headers: Record<string, string>;
   modelsPath: string;
   propsPath: string;
   includeUnloaded: boolean;
@@ -66,8 +96,18 @@ export interface Options {
   propsCache: boolean;
 }
 
-export const BUILTIN_OPTIONS: Options = {
-  providerID: "llamacpp",
+/**
+ * Effective per-provider options: the user-facing options plus the
+ * provider id (the map key). This is the shape the pure core modules
+ * (map.ts, props.ts, discover.ts) consume.
+ */
+export interface Options extends ProviderOptions {
+  providerID: string;
+}
+
+export const BUILTIN_PROVIDER_OPTIONS: ProviderOptions = {
+  url: null,
+  headers: {},
   modelsPath: "/models",
   propsPath: "/props",
   includeUnloaded: true,
@@ -106,6 +146,10 @@ const isStrArray = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((x) => typeof x === "string");
 const isPropForUnloaded = (v: unknown): v is "never" | "autoload" =>
   v === "never" || v === "autoload";
+
+/** A service base URL: http(s) with something after the scheme. */
+const isHttpUrl = (v: unknown): v is string =>
+  typeof v === "string" && /^https?:\/\/\S+$/.test(v);
 
 /** A JS regex source that compiles. */
 const isRegexSource = (v: unknown): v is string => {
@@ -267,18 +311,18 @@ function resolveDefaults(
   const cc = isRecord(c["capabilities"]) ? c["capabilities"] : {};
   return {
     limit: {
-      context: leaf(cl["context"], fl["context"], isPosInt, BUILTIN_OPTIONS.defaults.limit.context),
-      output: leaf(cl["output"], fl["output"], isPosInt, BUILTIN_OPTIONS.defaults.limit.output),
+      context: leaf(cl["context"], fl["context"], isPosInt, BUILTIN_PROVIDER_OPTIONS.defaults.limit.context),
+      output: leaf(cl["output"], fl["output"], isPosInt, BUILTIN_PROVIDER_OPTIONS.defaults.limit.output),
     },
     capabilities: {
-      tools: leaf(cc["tools"], fc["tools"], isBool, BUILTIN_OPTIONS.defaults.capabilities.tools),
-      input: leaf(cc["input"], fc["input"], isStrArray, BUILTIN_OPTIONS.defaults.capabilities.input),
-      output: leaf(cc["output"], fc["output"], isStrArray, BUILTIN_OPTIONS.defaults.capabilities.output),
+      tools: leaf(cc["tools"], fc["tools"], isBool, BUILTIN_PROVIDER_OPTIONS.defaults.capabilities.tools),
+      input: leaf(cc["input"], fc["input"], isStrArray, BUILTIN_PROVIDER_OPTIONS.defaults.capabilities.input),
+      output: leaf(cc["output"], fc["output"], isStrArray, BUILTIN_PROVIDER_OPTIONS.defaults.capabilities.output),
     },
     variants:
       pickVariantArray(c["variants"]) ??
       pickVariantArray(f["variants"]) ??
-      BUILTIN_OPTIONS.defaults.variants,
+      BUILTIN_PROVIDER_OPTIONS.defaults.variants,
   };
 }
 
@@ -315,22 +359,49 @@ function resolveOverrides(fileV: unknown, ctxV: unknown): Record<string, ModelOv
   return out;
 }
 
-/**
- * @param ctxOptions options object from the object-form `plugins` entry
- * @param fileText raw text of the `options.jsonc` sibling of src/index.ts,
- *   or null when the file is absent. Throws on malformed JSONC.
- */
-export function resolveOptions(
-  ctxOptions: Readonly<Record<string, unknown>> | null | undefined,
-  fileText: string | null | undefined,
-): Options {
-  let file: Record<string, unknown> = {};
-  if (fileText != null && fileText.trim() !== "") {
-    const parsed: unknown = JSON.parse(stripJsonc(fileText));
-    if (!isRecord(parsed)) throw new Error("options file must contain a JSON object");
-    file = parsed;
+/** Headers merge per key: ctx ▸ file, non-string values dropped. */
+function resolveHeaders(fileV: unknown, ctxV: unknown): Record<string, string> {
+  const f = isRecord(fileV) ? fileV : {};
+  const c = isRecord(ctxV) ? ctxV : {};
+  const out: Record<string, string> = {};
+  for (const key of new Set([...Object.keys(f), ...Object.keys(c)])) {
+    const cv = c[key];
+    const v = typeof cv === "string" ? cv : f[key];
+    if (typeof v === "string") out[key] = v;
   }
-  const ctx = isRecord(ctxOptions) ? ctxOptions : {};
+  return out;
+}
+
+/**
+ * Normalize one source (ctx.options or the parsed file) to a
+ * provider → raw-options map: the map form as-is (a bare string value is
+ * shorthand for `{ url }`), or the legacy form (a string `providerID`
+ * key) as a single entry named by that key. Entries whose value is
+ * neither a string nor an object are skipped.
+ */
+function toProviderEntries(
+  raw: Readonly<Record<string, unknown>> | null | undefined,
+): Record<string, Record<string, unknown>> {
+  const r = isRecord(raw) ? raw : {};
+  if (typeof r["providerID"] === "string" && r["providerID"] !== "") {
+    const rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(r)) if (k !== "providerID") rest[k] = v;
+    return { [r["providerID"] as string]: rest };
+  }
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [id, v] of Object.entries(r)) {
+    if (typeof v === "string" && v !== "") out[id] = { url: v };
+    else if (isRecord(v)) out[id] = { ...v };
+  }
+  return out;
+}
+
+function resolveProvider(
+  fileV: Record<string, unknown> | undefined,
+  ctxV: Record<string, unknown> | undefined,
+): ProviderOptions {
+  const file = isRecord(fileV) ? fileV : {};
+  const ctx = isRecord(ctxV) ? ctxV : {};
   const pick = <T>(key: string, valid: (v: unknown) => v is T, fallback: T): T => {
     const cv = ctx[key];
     if (cv !== undefined && valid(cv)) return cv;
@@ -349,7 +420,7 @@ export function resolveOptions(
   // Same shape as variantReasoningEfforts (null = feature off), with the
   // difference that an explicit file null is honored too: the sibling file
   // is the user's own, and "no exclusion" is a value, not an absence.
-  let excludeModels: string | null = BUILTIN_OPTIONS.excludeModels;
+  let excludeModels: string | null = BUILTIN_PROVIDER_OPTIONS.excludeModels;
   const ctxExclusion = ctx["excludeModels"];
   if (ctxExclusion !== undefined && isExclusion(ctxExclusion)) excludeModels = ctxExclusion;
   else {
@@ -358,22 +429,53 @@ export function resolveOptions(
   }
 
   return {
-    providerID: pick("providerID", isString, BUILTIN_OPTIONS.providerID),
-    modelsPath: pick("modelsPath", isString, BUILTIN_OPTIONS.modelsPath),
-    propsPath: pick("propsPath", isString, BUILTIN_OPTIONS.propsPath),
-    includeUnloaded: pick("includeUnloaded", isBool, BUILTIN_OPTIONS.includeUnloaded),
-    disableUnloaded: pick("disableUnloaded", isBool, BUILTIN_OPTIONS.disableUnloaded),
+    url: pick("url", isHttpUrl, BUILTIN_PROVIDER_OPTIONS.url),
+    headers: resolveHeaders(file["headers"], ctx["headers"]),
+    modelsPath: pick("modelsPath", isString, BUILTIN_PROVIDER_OPTIONS.modelsPath),
+    propsPath: pick("propsPath", isString, BUILTIN_PROVIDER_OPTIONS.propsPath),
+    includeUnloaded: pick("includeUnloaded", isBool, BUILTIN_PROVIDER_OPTIONS.includeUnloaded),
+    disableUnloaded: pick("disableUnloaded", isBool, BUILTIN_PROVIDER_OPTIONS.disableUnloaded),
     excludeModels,
-    refreshMs: pick("refreshMs", isPosInt, BUILTIN_OPTIONS.refreshMs),
-    sse: pick("sse", isBool, BUILTIN_OPTIONS.sse),
-    timeoutMs: pick("timeoutMs", isPosInt, BUILTIN_OPTIONS.timeoutMs),
-    autoVariants: pick("autoVariants", isBool, BUILTIN_OPTIONS.autoVariants),
+    refreshMs: pick("refreshMs", isPosInt, BUILTIN_PROVIDER_OPTIONS.refreshMs),
+    sse: pick("sse", isBool, BUILTIN_PROVIDER_OPTIONS.sse),
+    timeoutMs: pick("timeoutMs", isPosInt, BUILTIN_PROVIDER_OPTIONS.timeoutMs),
+    autoVariants: pick("autoVariants", isBool, BUILTIN_PROVIDER_OPTIONS.autoVariants),
     variantReasoningEfforts,
-    noThinkVariant: pick("noThinkVariant", isBool, BUILTIN_OPTIONS.noThinkVariant),
+    noThinkVariant: pick("noThinkVariant", isBool, BUILTIN_PROVIDER_OPTIONS.noThinkVariant),
     defaults: resolveDefaults(file["defaults"], ctx["defaults"]),
     overrides: resolveOverrides(file["overrides"], ctx["overrides"]),
     aliases: resolveAliases(file["aliases"], ctx["aliases"]),
-    propsForUnloaded: pick("propsForUnloaded", isPropForUnloaded, BUILTIN_OPTIONS.propsForUnloaded),
-    propsCache: pick("propsCache", isBool, BUILTIN_OPTIONS.propsCache),
+    propsForUnloaded: pick("propsForUnloaded", isPropForUnloaded, BUILTIN_PROVIDER_OPTIONS.propsForUnloaded),
+    propsCache: pick("propsCache", isBool, BUILTIN_PROVIDER_OPTIONS.propsCache),
   };
+}
+
+/**
+ * Resolve the options for every provider in either source.
+ *
+ * @param ctxOptions options object from the object-form `plugins` entry —
+ *   a provider id → options map (or a bare string per provider), or the
+ *   legacy flat form — or null/undefined for a bare entry
+ * @param fileText raw text of the `options.jsonc` sibling of src/index.ts,
+ *   or null when the file is absent. Throws on malformed JSONC.
+ * @returns provider id → resolved options; empty when no provider is
+ *   configured anywhere.
+ */
+export function resolveOptions(
+  ctxOptions: Readonly<Record<string, unknown>> | null | undefined,
+  fileText: string | null | undefined,
+): Record<string, ProviderOptions> {
+  let file: Record<string, unknown> = {};
+  if (fileText != null && fileText.trim() !== "") {
+    const parsed: unknown = JSON.parse(stripJsonc(fileText));
+    if (!isRecord(parsed)) throw new Error("options file must contain a JSON object");
+    file = parsed;
+  }
+  const ctxEntries = toProviderEntries(ctxOptions);
+  const fileEntries = toProviderEntries(file);
+  const out: Record<string, ProviderOptions> = {};
+  for (const id of new Set([...Object.keys(ctxEntries), ...Object.keys(fileEntries)])) {
+    out[id] = resolveProvider(fileEntries[id], ctxEntries[id]);
+  }
+  return out;
 }

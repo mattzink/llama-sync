@@ -96,20 +96,7 @@ cache that keeps derived values on unloaded models across restarts
 config (design.md §7), and an arbitrary provider ID (a native provider
 is pinned to one). No action today — watch the OpenCode provider docs.
 
-### 1.3 One entry managing several providers
-
-Today one plugin entry manages exactly one `providerID`. The obvious
-multi-provider form — two `plugins` entries of the same package with
-different options — does not work: the supervisor collapses
-same-package entries to the last one (design.md §9.2), so a second
-provider with the same package is silently ineffective. A working
-second entry today needs a distinct package target (a renamed or copied
-package), which is awkward. A `providerIDs: []` option would tidy
-multi-service machines without any of that. Blocker: no current machine
-has two of them and the option surface stays flat; revisit if a real
-deployment asks for it.
-
-### 1.4 dflash-style siblings as model speeds
+### 1.3 dflash-style siblings as model speeds
 
 The runtime catalog can mark a model as a *speed* of another:
 `Model.Info.experimental.speed` (`{ base, id, faster }`) names the

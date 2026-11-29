@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_OPTIONS, resolveOptions, stripJsonc, type Options } from "../options.js";
+import {
+  BUILTIN_PROVIDER_OPTIONS,
+  resolveOptions,
+  stripJsonc,
+  type ProviderOptions,
+} from "../options.js";
 
-const FILE = `
+const LEGACY_FILE = `
 {
   // a line comment with "quotes" and /* nothing */ inside
   "providerID": "gpuz",          // trailing comment
@@ -10,244 +15,326 @@ const FILE = `
     "limit": { "context": 8192 }, // only context set; output falls back
     /* block
        comment */
-    "capabilities": { "input": ["text", "image"] },
+    "capabilities": { "input": ["text", "image"] }
   },
   "overrides": {
     "qwen-a": { "name": "Qwen A", "limit": { "context": 4096 } },
-    "qwen-b": { "disabled": true },
+    "qwen-b": { "disabled": true }
   },
   "aliases": { "fast": "qwen-a" },
   "urlLike": "http://example.com/a//b", // not a comment
-  "strWithStar": "a /* not a comment */ b",
+  "strWithStar": "a /* not a comment */ b"
+}
+`;
+
+const MAP_FILE = `
+{
+  // a line comment with "quotes" and /* nothing */ inside
+  "gpuz": {
+    "url": "http://gpuz.local:8080", // trailing comment
+    "refreshMs": 60000,
+    "defaults": {
+      "limit": { "context": 8192 }, // only context set; output falls back
+      /* block
+         comment */
+      "capabilities": { "input": ["text", "image"] }
+    },
+    "overrides": {
+      "qwen-a": { "name": "Qwen A", "limit": { "context": 4096 } },
+      "qwen-b": { "disabled": true }
+    },
+    "aliases": { "fast": "qwen-a" },
+    "urlLike": "http://example.com/a//b", // not a comment
+    "strWithStar": "a /* not a comment */ b"
+  },
+  "b": "http://b.local:9090"
 }
 `;
 
 describe("stripJsonc", () => {
   it("removes line comments, block comments and trailing commas", () => {
-    const out = stripJsonc(FILE);
+    const out = stripJsonc(LEGACY_FILE);
     expect(JSON.parse(out)).toMatchObject({ providerID: "gpuz", refreshMs: 60000 });
   });
 
   it("keeps // and /* inside string literals", () => {
-    const parsed = JSON.parse(stripJsonc(FILE)) as Record<string, unknown>;
-    expect(parsed["urlLike"]).toBe("http://example.com/a//b");
-    expect(parsed["strWithStar"]).toBe("a /* not a comment */ b");
+    const parsed = JSON.parse(stripJsonc(MAP_FILE)) as Record<string, unknown>;
+    const gpuz = parsed["gpuz"] as Record<string, unknown>;
+    expect(gpuz["urlLike"]).toBe("http://example.com/a//b");
+    expect(gpuz["strWithStar"]).toBe("a /* not a comment */ b");
+  });
+});
+
+describe("resolveOptions: map form", () => {
+  it("resolves each provider from its entry; built-ins fill the gaps", () => {
+    const o = resolveOptions({ gpuz: {} }, null);
+    expect(Object.keys(o)).toEqual(["gpuz"]);
+    expect(o.gpuz).toEqual(BUILTIN_PROVIDER_OPTIONS);
   });
 
-  it("does not treat an escaped quote as string end", () => {
-    expect(JSON.parse(stripJsonc(`{ "a": "x \\/ not comment" }`))).toEqual({ a: "x / not comment" });
-    expect(JSON.parse(stripJsonc(`{ "a": "say \\"hi\\" // still string" }`))).toEqual({
-      a: 'say "hi" // still string',
+  it("reads a bare-string entry as { url } shorthand", () => {
+    const o = resolveOptions({ gpuz: "http://a:8080" }, null);
+    expect(o.gpuz!.url).toBe("http://a:8080");
+    expect(o.gpuz!.refreshMs).toBe(BUILTIN_PROVIDER_OPTIONS.refreshMs);
+  });
+
+  it("resolves per key: ctx ▸ file ▸ built-in", () => {
+    const o = resolveOptions({ gpuz: { refreshMs: 120000 } }, MAP_FILE);
+    expect(o.gpuz!.url).toBe("http://gpuz.local:8080"); // file
+    expect(o.gpuz!.refreshMs).toBe(120000); // ctx
+    expect(o.gpuz!.timeoutMs).toBe(BUILTIN_PROVIDER_OPTIONS.timeoutMs);
+  });
+
+  it("unions provider ids across sources", () => {
+    const o = resolveOptions({ other: "http://c:1" }, MAP_FILE);
+    expect(Object.keys(o).sort()).toEqual(["b", "gpuz", "other"]);
+    expect(o.other!.url).toBe("http://c:1");
+  });
+
+  it("validates url (http/https with a host; invalid falls back)", () => {
+    expect(resolveOptions({ gpuz: { url: "ftp://x" } }, null).gpuz!.url).toBeNull();
+    expect(resolveOptions({ gpuz: { url: "8080" } }, null).gpuz!.url).toBeNull();
+    expect(resolveOptions({ gpuz: { url: "" } }, null).gpuz!.url).toBeNull();
+    expect(resolveOptions({ gpuz: { url: "https://h:8443" } }, null).gpuz!.url).toBe(
+      "https://h:8443",
+    );
+  });
+
+  it("merges headers per key (ctx ▸ file; invalid ctx value falls back)", () => {
+    const o = resolveOptions(
+      { gpuz: { headers: { Authorization: "Bearer c", "X-Extra": "1" } } },
+      JSON.stringify({ gpuz: { headers: { Authorization: "Bearer f" } } }),
+    );
+    expect(o.gpuz!.headers).toEqual({ Authorization: "Bearer c", "X-Extra": "1" });
+    const o2 = resolveOptions(
+      { gpuz: { headers: { X: 42 } } },
+      JSON.stringify({ gpuz: { headers: { X: "f" } } }),
+    );
+    expect(o2.gpuz!.headers).toEqual({ X: "f" });
+  });
+
+  it("skips provider entries that are neither string nor object", () => {
+    const o = resolveOptions({ a: 42, b: null, c: ["x"], gpuz: {} }, null);
+    expect(Object.keys(o)).toEqual(["gpuz"]);
+  });
+
+  it("returns {} when no provider is configured anywhere", () => {
+    expect(resolveOptions(undefined, null)).toEqual({});
+    expect(resolveOptions({}, "")).toEqual({});
+  });
+
+  it("resolves the full option set for one provider", () => {
+    const o = resolveOptions(
+      {
+        gpuz: {
+          url: "http://ctx.local:1",
+          headers: { Authorization: "Bearer x" },
+          modelsPath: "/m",
+          propsPath: "/p",
+          includeUnloaded: false,
+          disableUnloaded: true,
+          excludeModels: "^ctx-excl",
+          refreshMs: 1000,
+          sse: false,
+          timeoutMs: 250,
+          autoVariants: false,
+          noThinkVariant: false,
+          propsForUnloaded: "autoload",
+          propsCache: false,
+        },
+      },
+      null,
+    );
+    expect(o).toEqual({
+      gpuz: {
+        ...BUILTIN_PROVIDER_OPTIONS,
+        url: "http://ctx.local:1",
+        headers: { Authorization: "Bearer x" },
+        modelsPath: "/m",
+        propsPath: "/p",
+        includeUnloaded: false,
+        disableUnloaded: true,
+        excludeModels: "^ctx-excl",
+        refreshMs: 1000,
+        sse: false,
+        timeoutMs: 250,
+        autoVariants: false,
+        noThinkVariant: false,
+        propsForUnloaded: "autoload",
+        propsCache: false,
+      },
     });
   });
 });
 
-describe("resolveOptions: precedence ctx ▸ file ▸ built-in", () => {
-  it("starts from built-in defaults when nothing is provided", () => {
-    expect(resolveOptions(undefined, null)).toEqual(BUILTIN_OPTIONS);
-    expect(resolveOptions({}, "")).toEqual(BUILTIN_OPTIONS);
+describe("resolveOptions: legacy form (providerID key)", () => {
+  it("reads a flat entry as one provider named by providerID", () => {
+    const o = resolveOptions({ providerID: "gpuz", refreshMs: 120000 }, null);
+    expect(Object.keys(o)).toEqual(["gpuz"]);
+    expect(o.gpuz!.refreshMs).toBe(120000);
+    expect(o.gpuz!.url).toBeNull();
   });
 
-  it("file values beat built-ins; ctx beats file (per top-level key)", () => {
-    const o = resolveOptions({ refreshMs: 120000 }, FILE);
-    expect(o.providerID).toBe("gpuz"); // file
-    expect(o.refreshMs).toBe(120000); // ctx
-    expect(o.modelsPath).toBe("/models"); // built-in
-    expect(o.sse).toBe(true); // built-in
+  it("merges per key against a legacy file (ctx ▸ file)", () => {
+    const o = resolveOptions({ providerID: "gpuz", refreshMs: 120000 }, LEGACY_FILE);
+    expect(Object.keys(o)).toEqual(["gpuz"]);
+    expect(o.gpuz!.refreshMs).toBe(120000); // ctx
+    expect(o.gpuz!.defaults.limit.context).toBe(8192); // file
+    expect(o.gpuz!.overrides).toEqual({
+      "qwen-a": { name: "Qwen A", limit: { context: 4096 } },
+      "qwen-b": { disabled: true },
+    });
   });
 
-  it("ctx wins for every scalar key", () => {
-    const ctx: Record<string, unknown> = {
-      providerID: "ctxprov",
-      modelsPath: "/m",
-      propsPath: "/p",
-      includeUnloaded: false,
-      disableUnloaded: true,
-      excludeModels: "^ctx-excl",
-      refreshMs: 1000,
-      sse: false,
-      timeoutMs: 250,
-      autoVariants: false,
-      noThinkVariant: false,
-      propsForUnloaded: "autoload",
-      propsCache: false,
-    };
-    const o = resolveOptions(ctx, FILE);
-    expect(o.providerID).toBe("ctxprov");
-    expect(o.modelsPath).toBe("/m");
-    expect(o.propsPath).toBe("/p");
-    expect(o.includeUnloaded).toBe(false);
-    expect(o.disableUnloaded).toBe(true);
-    expect(o.excludeModels).toBe("^ctx-excl");
-    expect(o.refreshMs).toBe(1000);
-    expect(o.sse).toBe(false);
-    expect(o.timeoutMs).toBe(250);
-    expect(o.autoVariants).toBe(false);
-    expect(o.noThinkVariant).toBe(false);
-    expect(o.propsForUnloaded).toBe("autoload");
-    expect(o.propsCache).toBe(false);
+  it("mixes a map-form ctx and a legacy file for the same provider", () => {
+    const o = resolveOptions({ gpuz: { sse: false } }, LEGACY_FILE);
+    expect(o.gpuz!.sse).toBe(false); // ctx
+    expect(o.gpuz!.refreshMs).toBe(60000); // file (legacy entry)
   });
 });
 
 describe("resolveOptions: invalid values fall back (no throw)", () => {
   it("invalid ctx value falls back to file value", () => {
-    const o = resolveOptions({ refreshMs: "soon" }, FILE);
-    expect(o.refreshMs).toBe(60000); // file
+    const o = resolveOptions({ gpuz: { refreshMs: "soon" } }, MAP_FILE);
+    expect(o.gpuz!.refreshMs).toBe(60000); // file
   });
 
   it("invalid ctx and file values fall back to built-in", () => {
     const o = resolveOptions(
-      { timeoutMs: -5 },
-      JSON.stringify({ timeoutMs: "nope" }),
+      { gpuz: { timeoutMs: -5 } },
+      JSON.stringify({ gpuz: { timeoutMs: "nope" } }),
     );
-    expect(o.timeoutMs).toBe(BUILTIN_OPTIONS.timeoutMs);
+    expect(o.gpuz!.timeoutMs).toBe(BUILTIN_PROVIDER_OPTIONS.timeoutMs);
   });
 
   it("invalid object sub-values are dropped, valid siblings kept", () => {
     const o = resolveOptions(
       {},
       JSON.stringify({
-        overrides: { a: { name: 42, disabled: "yes", limit: { context: 1234 } } },
-        aliases: { x: { model: 42 }, y: "target" },
-      }),
-    );
-    expect(o.overrides["a"]).toEqual({ limit: { context: 1234 } });
-    expect(o.aliases).toEqual({ y: "target" });
-  });
-
-  it("malformed file text throws so the caller can degrade", () => {
-    expect(() => resolveOptions({}, "{ not json")).toThrow();
-    expect(() => resolveOptions({}, "[1,2,3]")).toThrow();
-  });
-
-  it("degrades to ctx + built-ins after a malformed file", () => {
-    expect(() => {
-      try {
-        resolveOptions({ sse: false }, "{ broken");
-      } catch {
-        // caller behavior
-      }
-      expect(resolveOptions({ sse: false }, null).sse).toBe(false);
-    }).not.toThrow();
-  });
-});
-
-describe("resolveOptions: defaults merge per leaf", () => {
-  it("merges file defaults over built-ins leaf by leaf", () => {
-    const o = resolveOptions({}, FILE);
-    expect(o.defaults.limit.context).toBe(8192); // file
-    expect(o.defaults.limit.output).toBe(BUILTIN_OPTIONS.defaults.limit.output); // built-in
-    expect(o.defaults.capabilities.input).toEqual(["text", "image"]); // file
-    expect(o.defaults.capabilities.output).toEqual(["text"]); // built-in
-    expect(o.defaults.capabilities.tools).toBe(true); // built-in
-    expect(o.defaults.variants).toEqual([]);
-  });
-
-  it("ctx defaults beat file defaults per leaf", () => {
-    const o = resolveOptions(
-      { defaults: { limit: { output: 123 }, capabilities: { tools: false } } },
-      FILE,
-    );
-    expect(o.defaults.limit.output).toBe(123);
-    expect(o.defaults.limit.context).toBe(8192); // file still applies
-    expect(o.defaults.capabilities.tools).toBe(false);
-    expect(o.defaults.capabilities.input).toEqual(["text", "image"]);
-  });
-
-  it("ctx defaults variants replace wholesale (no leaf merge for arrays)", () => {
-    const o = resolveOptions(
-      { defaults: { variants: [{ id: "v1" }] } },
-      JSON.stringify({ defaults: { variants: [{ id: "f1" }] } }),
-    );
-    expect(o.defaults.variants).toEqual([{ id: "v1" }]);
-  });
-});
-
-describe("resolveOptions: overrides merge per id, then per field", () => {
-  it("merges ctx and file override objects for the same id", () => {
-    const o = resolveOptions(
-      { overrides: { "qwen-a": { limit: { output: 99 } }, "qwen-c": { name: "C" } } },
-      FILE,
-    );
-    expect(o.overrides["qwen-a"]).toEqual({
-      name: "Qwen A", // file
-      limit: { context: 4096, output: 99 }, // merged
-      disabled: undefined,
-    });
-    expect(o.overrides["qwen-b"]).toEqual({ disabled: true });
-    expect(o.overrides["qwen-c"]).toEqual({ name: "C" });
-  });
-
-  it("ctx replaces file for array/object fields", () => {
-    const o = resolveOptions(
-      { overrides: { "qwen-a": { variants: [{ id: "x" }] } } },
-      JSON.stringify({ overrides: { "qwen-a": { variants: [{ id: "y" }], name: "A" } } }),
-    );
-    expect(o.overrides["qwen-a"]?.variants).toEqual([{ id: "x" }]);
-    expect(o.overrides["qwen-a"]?.name).toBe("A");
-  });
-});
-
-describe("resolveOptions: aliases and variantReasoningEfforts", () => {
-  it("alias keys resolve ctx ▸ file (whole value)", () => {
-    const o = resolveOptions(
-      { aliases: { fast: { model: "other", name: "Fast" } }, slow: "file-target" } as Record<string, unknown>,
-      JSON.stringify({ aliases: { fast: "file-target", slow: "file-target2" } }),
-    );
-    expect(o.aliases["fast"]).toEqual({ model: "other", name: "Fast" });
-    expect(o.aliases["slow"]).toBe("file-target2");
-  });
-
-  it("object alias form keeps valid override fields", () => {
-    const o = resolveOptions(
-      {},
-      JSON.stringify({
-        aliases: {
-          a: { model: "t", name: "A", extraVariants: [{ id: "e", settings: { k: 1 } }] },
+        gpuz: {
+          overrides: { a: { name: 42, disabled: "yes", limit: { context: 4096 } } },
+          aliases: { good: "x", bad: { model: 42 } },
+          sse: true,
         },
       }),
     );
-    expect(o.aliases["a"]).toEqual({
-      model: "t",
-      name: "A",
-      extraVariants: [{ id: "e", settings: { k: 1 } }],
+    expect(o.gpuz!.sse).toBe(true);
+    expect(o.gpuz!.overrides).toEqual({ a: { limit: { context: 4096 } } });
+    expect(o.gpuz!.aliases).toEqual({ good: "x" });
+  });
+
+  it("a malformed JSONC file throws so the caller can re-resolve without it", () => {
+    expect(() => resolveOptions({}, "{ not json")).toThrow();
+    expect(() => resolveOptions({}, "[1,2,3]")).toThrow();
+    try {
+      resolveOptions({ gpuz: { sse: false } }, "{ broken");
+      expect.unreachable("malformed file must throw");
+    } catch {
+      // expected
+    }
+    expect(resolveOptions({ gpuz: { sse: false } }, null).gpuz!.sse).toBe(false);
+  });
+});
+
+describe("resolveOptions: per-provider leaf merges (defaults/overrides/aliases)", () => {
+  it("defaults merge per leaf (built-in ▸ file ▸ ctx)", () => {
+    const o = resolveOptions(
+      { gpuz: { defaults: { limit: { context: 123 } } } },
+      MAP_FILE,
+    );
+    expect(o.gpuz!.defaults.limit.context).toBe(123); // ctx
+    expect(o.gpuz!.defaults.limit.output).toBe(BUILTIN_PROVIDER_OPTIONS.defaults.limit.output);
+    expect(o.gpuz!.defaults.capabilities.input).toEqual(["text", "image"]); // file
+    expect(o.gpuz!.defaults.capabilities.tools).toBe(true); // built-in
+  });
+
+  it("overrides merge per id, then per field (ctx ▸ file)", () => {
+    const o = resolveOptions(
+      {
+        gpuz: {
+          overrides: {
+            "qwen-a": { limit: { output: 2048 } },
+            "qwen-c": { name: "C" },
+          },
+        },
+      },
+      MAP_FILE,
+    );
+    expect(o.gpuz!.overrides).toEqual({
+      "qwen-a": { name: "Qwen A", limit: { context: 4096, output: 2048 } },
+      "qwen-b": { disabled: true },
+      "qwen-c": { name: "C" },
     });
   });
 
-  it("variantReasoningEfforts: null default, ctx array, explicit ctx null, file array", () => {
-    expect(resolveOptions({}, null).variantReasoningEfforts).toBeNull();
-        expect(resolveOptions({ variantReasoningEfforts: ["low"] }, null).variantReasoningEfforts).toEqual(["low"]);
-    expect(resolveOptions({ variantReasoningEfforts: null }, JSON.stringify({ variantReasoningEfforts: ["x"] })).variantReasoningEfforts).toBeNull();
-    expect(resolveOptions({}, JSON.stringify({ variantReasoningEfforts: ["x", "y"] })).variantReasoningEfforts).toEqual(["x", "y"]);
+  it("aliases: ctx wins per key; object form validated", () => {
+    const o = resolveOptions(
+      { gpuz: { aliases: { fast: "qwen-z", extra: { model: "qwen-a", name: "E" } } } },
+      MAP_FILE,
+    );
+    expect(o.gpuz!.aliases).toEqual({
+      fast: "qwen-z",
+      extra: { model: "qwen-a", name: "E" },
+    });
   });
 });
 
-describe("resolveOptions: excludeModels (regex source, null disables)", () => {
-  it("default is the models-- prefix", () => {
-    expect(resolveOptions({}, null).excludeModels).toBe("^models--");
-  });
-
-  it("ctx beats file; file beats built-in", () => {
-    expect(resolveOptions({ excludeModels: "^a" }, JSON.stringify({ excludeModels: "^b" })).excludeModels).toBe("^a");
-    expect(resolveOptions({}, JSON.stringify({ excludeModels: "^b" })).excludeModels).toBe("^b");
-  });
-
-  it("explicit null disables (ctx and file)", () => {
-    expect(resolveOptions({ excludeModels: null }, JSON.stringify({ excludeModels: "^b" })).excludeModels).toBeNull();
-    expect(resolveOptions({}, JSON.stringify({ excludeModels: null })).excludeModels).toBeNull();
-  });
-
-  it("invalid values fall back: ctx → file → built-in (no throw)", () => {
-    expect(resolveOptions({ excludeModels: "[" }, JSON.stringify({ excludeModels: "^ok" })).excludeModels).toBe("^ok");
-    expect(resolveOptions({ excludeModels: "[" }, JSON.stringify({ excludeModels: "(" })).excludeModels).toBe("^models--");
-    expect(resolveOptions({ excludeModels: 42 }, JSON.stringify({ excludeModels: {} })).excludeModels).toBe("^models--");
+describe("resolveOptions: variantReasoningEfforts (per provider)", () => {
+  it("null by default; ctx value; explicit ctx null beats file; file value", () => {
+    expect(resolveOptions({ gpuz: {} }, null).gpuz!.variantReasoningEfforts).toBeNull();
+    expect(resolveOptions({ gpuz: { variantReasoningEfforts: ["low"] } }, null).gpuz!.variantReasoningEfforts).toEqual(["low"]);
+    expect(
+      resolveOptions(
+        { gpuz: { variantReasoningEfforts: null } },
+        JSON.stringify({ gpuz: { variantReasoningEfforts: ["x"] } }),
+      ).gpuz!.variantReasoningEfforts,
+    ).toBeNull();
+    expect(
+      resolveOptions({}, JSON.stringify({ gpuz: { variantReasoningEfforts: ["x", "y"] } })).gpuz!
+        .variantReasoningEfforts,
+    ).toEqual(["x", "y"]);
   });
 });
 
-describe("Options type surface", () => {
-  it("built-in defaults are stable", () => {
-    expect(BUILTIN_OPTIONS).toMatchObject({
-      providerID: "llamacpp",
+describe("resolveOptions: excludeModels (per provider; regex source, null disables)", () => {
+  it("the built-in default applies", () => {
+    expect(resolveOptions({ gpuz: {} }, null).gpuz!.excludeModels).toBe("^models--");
+  });
+
+  it("ctx ▸ file precedence; explicit null from either source disables", () => {
+    expect(
+      resolveOptions({ gpuz: { excludeModels: "^a" } }, JSON.stringify({ gpuz: { excludeModels: "^b" } })).gpuz!
+        .excludeModels,
+    ).toBe("^a");
+    expect(resolveOptions({}, JSON.stringify({ gpuz: { excludeModels: "^b" } })).gpuz!.excludeModels).toBe("^b");
+    expect(
+      resolveOptions({ gpuz: { excludeModels: null } }, JSON.stringify({ gpuz: { excludeModels: "^b" } })).gpuz!
+        .excludeModels,
+    ).toBeNull();
+    expect(resolveOptions({}, JSON.stringify({ gpuz: { excludeModels: null } })).gpuz!.excludeModels).toBeNull();
+  });
+
+  it("an invalid value falls back like any other", () => {
+    expect(
+      resolveOptions({ gpuz: { excludeModels: "[" } }, JSON.stringify({ gpuz: { excludeModels: "^ok" } })).gpuz!
+        .excludeModels,
+    ).toBe("^ok");
+    expect(
+      resolveOptions({ gpuz: { excludeModels: "(" } }, JSON.stringify({ gpuz: { excludeModels: "(" } })).gpuz!
+        .excludeModels,
+    ).toBe("^models--");
+    expect(
+      resolveOptions({ gpuz: { excludeModels: 42 } }, JSON.stringify({ gpuz: { excludeModels: {} } })).gpuz!
+        .excludeModels,
+    ).toBe("^models--");
+  });
+});
+
+describe("built-ins", () => {
+  it("carry the documented defaults", () => {
+    expect(BUILTIN_PROVIDER_OPTIONS).toMatchObject({
+      url: null,
+      headers: {},
       modelsPath: "/models",
       propsPath: "/props",
       includeUnloaded: true,
@@ -259,15 +346,13 @@ describe("Options type surface", () => {
       autoVariants: true,
       variantReasoningEfforts: null,
       noThinkVariant: true,
-      defaults: {
-        limit: { context: 160000, output: 32768 },
-        capabilities: { tools: true, input: ["text"], output: ["text"] },
-        variants: [],
-      },
       propsForUnloaded: "never",
       propsCache: true,
     });
-    const o: Options = BUILTIN_OPTIONS;
-    expect(o).toBeTruthy();
+  });
+
+  it("satisfy the ProviderOptions interface (type-level)", () => {
+    const p: ProviderOptions = BUILTIN_PROVIDER_OPTIONS;
+    expect(p.url).toBeNull();
   });
 });

@@ -7,13 +7,17 @@
  * loopback port with **all four** XDG homes under the scratch root
  * (config, state, data, cache — the data root holds opencode's database
  * and the plugin's `ctx.storage` rows, so a shared data root would write
- * into the daily service's database; testing.md §3.1), with a provider +
- * single plugin entry (this repo as a local-directory development entry)
- * written to the scratch config.
+ * into the daily service's database; testing.md §3.1), with a single
+ * plugin entry (this repo as a local-directory development entry) written
+ * to the scratch config. By default the config has **no providers
+ * section**: the plugin provisions the provider record itself from its
+ * options (`options: { <id>: { url: <baseURL> } }`; design.md §7.1).
+ * `--legacy-config` writes the pre-map config instead (a
+ * `providers.<id>` entry plus the legacy flat plugin options with a
+ * `providerID` key) to verify the back-compat path.
  *
- * Two provider modes, one at a time (the supervisor collapses same-package
- * plugin entries to the last one — design.md §9.2 — so one scratch serves
- * one provider):
+ * Two provider modes, one at a time (the script configures one provider
+ * per scratch — its readiness probe watches a single provider id):
  *
  *   --provider <id>=<baseURL>   the real verification service; the plugin
  *                               reads its inventory from it (read-only
@@ -26,7 +30,8 @@
  *                               src/test/fixtures/router-props-loaded-
  *                               legacy.json — the degradation shape);
  *                               `--props <file>` overrides the payload.
- *                               Every mock request is appended to
+ *                               Every mock request (plus any
+ *                               Authorization header) is appended to
  *                               mock-requests.log; POST /__frame emits a
  *                               chosen SSE frame (default the wildcard
  *                               models_reload frame) to open streams.
@@ -62,6 +67,10 @@
  *   --bin <path>          opencode binary (default: $OPENCODE_BIN,
  *                         `opencode` on PATH, ~/.opencode/bin/opencode)
  *   --ready-timeout <ms>  plugin-publish readiness window (default 120000)
+ *   --legacy-config       write the pre-map scratch config (a
+ *                         providers.<id> entry + the legacy flat plugin
+ *                         options) instead of the provisioned form —
+ *                         verifies the back-compat path
  *   --foreground          after ensuring up: tail serve.log; Ctrl-C
  *                         detaches (the scratch keeps running)
  *   --restart             stop the running scratch first, then start
@@ -124,6 +133,7 @@ const opts = {
   restart: has("--restart"),
   stop: has("--stop"),
   wipe: has("--wipe"),
+  legacyConfig: has("--legacy-config"),
 };
 if (!Number.isInteger(opts.port) || opts.port <= 0) fail(2, "--port must be a positive integer");
 if (!Number.isInteger(opts.mockPort) || opts.mockPort <= 0) fail(2, "--mock-port must be a positive integer");
@@ -163,6 +173,7 @@ if (providerArg && !providerArg.includes("=")) fail(2, "--provider takes <id>=<b
 const providerID = mockMode ? "mock" : providerArg.split("=")[0];
 const baseURL = mockMode ? `http://127.0.0.1:${opts.mockPort}/v1` : providerArg.split("=").slice(1).join("=");
 const mode = mockMode ? "mock" : "provider";
+const configStyle = opts.legacyConfig ? "legacy" : "provisioned";
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -333,16 +344,25 @@ function recoverPassword(pid, manifestPassword) {
 }
 
 function writeConfig() {
-  const cfg = {
-    providers: {
-      [providerID]: {
-        name: providerID,
-        package: "aisdk:@ai-sdk/openai-compatible",
-        settings: { baseURL },
-      },
-    },
-    plugins: [{ package: REPO_ROOT, options: { providerID } }],
-  };
+  // Provisioned form (default): no providers section — the plugin
+  // provisions the provider record itself from its options (design.md
+  // §7.1). Legacy form: the pre-map config (a providers entry plus the
+  // flat options with a providerID key), for back-compat verification.
+  const cfg =
+    configStyle === "legacy"
+      ? {
+          providers: {
+            [providerID]: {
+              name: providerID,
+              package: "aisdk:@ai-sdk/openai-compatible",
+              settings: { baseURL },
+            },
+          },
+          plugins: [{ package: REPO_ROOT, options: { providerID } }],
+        }
+      : {
+          plugins: [{ package: REPO_ROOT, options: { [providerID]: { url: baseURL } } }],
+        };
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2) + "\n");
 }
@@ -384,9 +404,9 @@ function runMockServer(port, propsPath, reqLogPath) {
     sock.end(data);
   }
 
-  function route(sock, method, rawPath, body) {
+  function route(sock, method, rawPath, body, auth) {
     const p = new URL(rawPath, "http://127.0.0.1").pathname;
-    log(`${stamp()} ${method} ${rawPath}`);
+    log(`${stamp()} ${method} ${rawPath}${auth ? ` [authorization: ${auth}]` : ""}`);
     if (method === "GET" && (p === "/v1/models" || p === "/models" || p === "/health")) {
       send(sock, 200, p === "/health" ? { ok: true } : models);
       return;
@@ -446,8 +466,10 @@ function runMockServer(port, propsPath, reqLogPath) {
         if (buf.length < sep + 4 + len) break; // body not complete yet
         const body = buf.slice(sep + 4, sep + 4 + len);
         buf = buf.slice(sep + 4 + len);
+        const auth =
+          head.split("\r\n").find((l) => /^authorization:\s*/i.test(l))?.replace(/^authorization:\s*/i, "") ?? null;
         try {
-          route(sock, method, rawPath, body);
+          route(sock, method, rawPath, body, auth);
         } catch (e) {
           log(`${stamp()} ERROR ${e.code ?? e.message}`);
           sock.destroy();
@@ -579,6 +601,7 @@ async function startFresh() {
     mode,
     providerID,
     baseURL,
+    configStyle,
     port: opts.port,
     mockPort: opts.mockPort,
     props: mockMode ? opts.props : null,
@@ -616,8 +639,18 @@ if (running) {
     fail(2, `pid ${running.pid} (${running.name}) on :${opts.port} is not a scratch under ${opts.scratch} — use --port or stop it manually`);
   }
   const m = readManifest();
-  if (m && (m.mode !== mode || m.providerID !== providerID || m.baseURL !== baseURL || m.port !== opts.port)) {
-    fail(2, `the running scratch is in ${m.mode} mode for provider "${m.providerID}" — re-run with --restart for ${mode} mode`);
+  if (
+    m &&
+    (m.mode !== mode ||
+      m.providerID !== providerID ||
+      m.baseURL !== baseURL ||
+      m.port !== opts.port ||
+      m.configStyle !== configStyle)
+  ) {
+    fail(
+      2,
+      `the running scratch is in ${m.mode} mode for provider "${m.providerID}" (config: ${m.configStyle ?? "provisioned"}) — re-run with --restart for ${mode} mode (config: ${configStyle})`,
+    );
   }
   pw = recoverPassword(running.pid, m?.password ?? null);
   pid = running.pid;
@@ -631,6 +664,7 @@ if (running) {
       mode,
       providerID,
       baseURL,
+      configStyle,
       port: opts.port,
       mockPort: opts.mockPort,
       props: mockMode ? opts.props : null,

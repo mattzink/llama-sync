@@ -1,21 +1,37 @@
 /**
- * llama-sync — OpenCode V2 plugin: dynamic model inventory for a llama.cpp
- * provider (router or plain single-instance server) driven by GET /models
- * (+ GET /props for capabilities) with router SSE for change detection.
+ * llama-sync — OpenCode V2 plugin: dynamic model inventory for one or more
+ * llama.cpp providers (router or plain single-instance server) driven by
+ * GET /models (+ GET /props for capabilities) with router SSE for change
+ * detection. One plugin entry manages every provider in its options map.
  *
- * Lifecycle:
- *   1. resolve options (ctx.options ▸ options.jsonc sibling ▸ built-ins)
- *   2. read the stored inventory (previous run's output — the seed source)
- *   3. register the provider transform with the seed source (must exist
+ * The plugin also provisions each provider's record — the
+ * OpenAI-compatible package, an enabled activation, and the service
+ * settings the options supply (url, headers) — so a provider needs no
+ * entry in opencode.jsonc at all. OpenCode folds the user's own provider
+ * config on top of the provisioned values (a config entry wins per key),
+ * so the same options work with or without one. To stop managing a
+ * provider, remove it from the options map; a providers.<id> config
+ * entry without a matching map entry still works on its own (static
+ * config, no live inventory).
+ *
+ * Lifecycle (once for the plugin, then per provider):
+ *   1. resolve options: provider id → options (ctx.options ▸
+ *      options.jsonc sibling ▸ built-ins); empty map → one error, inert
+ *   2. per provider: read the stored inventory (previous run's output —
+ *      the seed source)
+ *   3. register the provider transform: provision each provider record
+ *      and set each provider's inventory from its seed source (must exist
  *      before the first refresh publishes anything)
- *   4. first refresh (regardless of outcome)
- *   5. open SSE (router only; 404/405 → disabled for the plugin's life)
- *   6. safety-net poll timer
- *   7. on config reload / plugin dispose: clear timer, close SSE
+ *   4. per provider: first refresh (regardless of outcome)
+ *   5. per provider: open SSE (router only; 404/405 → disabled for that
+ *      provider's life)
+ *   6. per provider: safety-net poll timer
+ *   7. on config reload / plugin dispose: clear timers, close SSE
  *
- * Publishing: the inventory is republished only when its canonical hash
- * (id/limit/capabilities/variants/enabled projection) changes, then stored
- * (ctx.storage) and announced via ctx.provider.reload().
+ * Publishing: each provider's inventory is republished only when its
+ * canonical hash (id/limit/capabilities/variants/enabled projection)
+ * changes, then stored (ctx.storage, per provider) and announced via
+ * ctx.provider.reload().
  */
 
 import { readFileSync } from "node:fs";
@@ -34,7 +50,7 @@ import {
   selectProps,
   type DeriveContext,
 } from "./map.js";
-import { resolveOptions, type Options } from "./options.js";
+import { resolveOptions, type Options, type ProviderOptions } from "./options.js";
 import {
   evictAndValidate,
   fetchProps,
@@ -52,18 +68,21 @@ import {
 
 const TAG = "[llama-sync]";
 
+/** The OpenAI-compatible AI-SDK package the provisioned records use. */
+const AISDK_PACKAGE = "aisdk:@ai-sdk/openai-compatible";
+
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** {baseURL} + path, with duplicate slashes collapsed (trailing /v1 kept). */
+/** {base} + path, with duplicate slashes collapsed (trailing /v1 kept). */
 function joinUrl(base: string, path: string): string {
   return base.replace(/\/+$/, "") + (path.startsWith("/") ? path : `/${path}`);
 }
 
 /**
- * llama.cpp registers /props and /models/sse at the server root; a baseURL
- * configured with a trailing /v1 must be stripped for those endpoints.
+ * llama.cpp registers /props and /models/sse at the server root; a base
+ * URL configured with a trailing /v1 must be stripped for those endpoints.
  */
 function rootUrl(base: string): string {
   return base.replace(/\/v1\/?$/, "").replace(/\/+$/, "");
@@ -87,21 +106,29 @@ interface StoredInventory {
 /** The value type of ctx.storage.set — structural JSON (no effect import needed). */
 type JsonValue = Parameters<Plugin.Context["storage"]["set"]>[1];
 
-async function loadStored(ctx: Plugin.Context): Promise<Model.Info[]> {
+async function loadStored(
+  ctx: Plugin.Context,
+  providerID: string,
+  warn: (msg: string) => void,
+): Promise<Model.Info[]> {
   try {
-    const v = await ctx.storage.get("inventory");
+    const v = await ctx.storage.get(`inventory:${providerID}`);
     if (isRecord(v) && Array.isArray(v["models"])) {
       return v["models"] as Model.Info[];
     }
   } catch (e) {
-    console.warn(`${TAG} could not read stored inventory: ${errorMessage(e)}`);
+    warn(`could not read stored inventory: ${errorMessage(e)}`);
   }
   return [];
 }
 
-async function loadPropsCache(ctx: Plugin.Context, warn: (msg: string) => void): Promise<PropsCache> {
+async function loadPropsCache(
+  ctx: Plugin.Context,
+  providerID: string,
+  warn: (msg: string) => void,
+): Promise<PropsCache> {
   try {
-    const v = await ctx.storage.get("props-cache");
+    const v = await ctx.storage.get(`props-cache:${providerID}`);
     if (isRecord(v)) {
       const out: PropsCache = {};
       for (const [id, raw] of Object.entries(v)) {
@@ -134,10 +161,256 @@ async function runPool<T>(items: readonly T[], size: number, fn: (item: T) => Pr
   await Promise.all(workers);
 }
 
+/** Everything the refresh loop, the SSE connection, and cleanup need per provider. */
+interface ProviderRuntime {
+  id: string;
+  opts: Options;
+  /** The models the transform closure publishes (seed → refreshed). */
+  source: { models: Model.Info[] };
+  warn: (msg: string) => void;
+  error: (msg: string) => void;
+  refresh: () => Promise<void>;
+  connectSse: () => Promise<void>;
+  cleanup: () => void;
+}
+
+function createProviderRuntime(
+  ctx: Plugin.Context,
+  id: string,
+  opts: Options,
+  seed: Model.Info[],
+): ProviderRuntime {
+  const warn = (msg: string) => console.warn(`${TAG} ${id}: ${msg}`);
+  const error = (msg: string) => console.error(`${TAG} ${id}: ${msg}`);
+  const log = (msg: string) => console.log(`${TAG} ${id}: ${msg}`);
+  const dctx: DeriveContext = { warn, error };
+
+  // --- seed source (previous run's stored inventory) ----------------------
+  let lastHash: string | null = canonicalHash(seed);
+  const source = { models: seed };
+
+  // --- provider lookup -----------------------------------------------------
+  // The record this plugin provisioned, with the user's own provider config
+  // merged on top by OpenCode (config wins per key). Re-read on every poll
+  // and on every SSE connect: a config edit takes effect on the next cycle.
+  // Effective URL: the record's settings.baseURL ▸ the url option.
+  let providerNullStreak = 0;
+  const readProvider = async (): Promise<{ baseURL: string; headers: Record<string, string> } | null> => {
+    let baseURL: string | null = null;
+    const headers: Record<string, string> = {};
+    try {
+      const res = await ctx.provider.get({ providerID: Provider.ID.make(id) });
+      const data = res.data;
+      if (isRecord(data)) {
+        const settings = isRecord(data.settings) ? data.settings : {};
+        const fromSettings = settings["baseURL"];
+        if (typeof fromSettings === "string" && fromSettings !== "") baseURL = fromSettings;
+        if (isRecord(data.headers)) {
+          for (const [k, v] of Object.entries(data.headers)) {
+            if (typeof v === "string") headers[k] = v;
+          }
+        }
+      }
+    } catch {
+      // unreadable record: the url option below still applies
+    }
+    if (baseURL === null && opts.url !== null) baseURL = opts.url;
+    if (baseURL === null) return null;
+    return { baseURL, headers };
+  };
+
+  // --- refresh -------------------------------------------------------------
+  let inFlight = false;
+  let pendingRefresh = false;
+
+  const refresh = async (): Promise<void> => {
+    if (inFlight) {
+      pendingRefresh = true;
+      return;
+    }
+    inFlight = true;
+    try {
+      const prov = await readProvider();
+      if (!prov) {
+        // The user's own provider config is folded onto the record by a
+        // later activation stage, so the very first read(s) can predate it;
+        // a missing URL is only a misconfiguration once it has persisted
+        // across a cycle (the next refresh, ~1 s later via the SSE catch-up
+        // or the poll timer).
+        providerNullStreak += 1;
+        if (providerNullStreak === 2) {
+          error("no service URL (no url option and no settings.baseURL in the provider record); provider is inert");
+        }
+        return;
+      }
+      providerNullStreak = 0;
+
+      // 1. model list (excludeModels filters at the parse boundary: an
+      //    excluded id is absent for the rest of the refresh — no props
+      //    call, no props-cache entry, stale cache entries evict)
+      const listUrl = joinUrl(prov.baseURL, opts.modelsPath);
+      const fetched = await fetchModels(listUrl, prov.headers, opts.timeoutMs);
+      if (fetched === null) {
+        warn(`GET ${listUrl} failed; keeping last good inventory`);
+        return;
+      }
+      const entries = filterExcluded(fetched, opts.excludeModels);
+
+      // 2. props for eligible entries (concurrency 2)
+      const root = rootUrl(prov.baseURL);
+      const persisted: PropsCache = opts.propsCache ? await loadPropsCache(ctx, id, warn) : {};
+      const freshProps = new Map<string, ModelProps>();
+      const calls: { entry: ModelEntry; url: string }[] = [];
+      for (const e of entries) {
+        const call = propsCall(e, opts);
+        if (!call) continue;
+        const autoload = call.autoload ? "true" : "false";
+        calls.push({
+          entry: e,
+          url: `${joinUrl(root, opts.propsPath)}?model=${encodeURIComponent(e.id)}&autoload=${autoload}`,
+        });
+      }
+      await runPool(calls, 2, async (c) => {
+        const res = await fetchProps(c.url, prov.headers, opts.timeoutMs);
+        if (res.props) freshProps.set(c.entry.id, res.props);
+        else warn(`props for "${c.entry.id}": ${res.error}`);
+      });
+
+      // 3. props cache: write fresh, then evict/validate
+      let dirty = false;
+      const now = Date.now();
+      for (const [id2, props] of freshProps) {
+        const old = persisted[id2];
+        if (!old || !propsEqual(old.props, props)) {
+          persisted[id2] = { at: now, props };
+          dirty = true;
+        }
+      }
+      const ctxSizes = new Map<string, number | null>();
+      for (const e of entries) ctxSizes.set(e.id, e.status ? ctxSizeFromArgs(e.status.args) : null);
+      const validated = evictAndValidate(persisted, ctxSizes);
+      if (validated.dirty) dirty = true;
+      const cache = validated.cache;
+      if (dirty && opts.propsCache) {
+        try {
+          await ctx.storage.set(`props-cache:${id}`, cache as unknown as JsonValue);
+        } catch (e) {
+          warn(`could not persist props cache: ${errorMessage(e)}`);
+        }
+      }
+
+      // 4. map + publish on change only
+      const propsFor = new Map<string, ModelProps>();
+      for (const e of entries) {
+        const p = selectProps(e.id, freshProps, cache);
+        if (p) propsFor.set(e.id, p);
+      }
+      const models = buildInventory(entries, propsFor, opts, dctx);
+      const hash = canonicalHash(models);
+      if (hash === lastHash) return;
+      lastHash = hash;
+      source.models = models;
+      try {
+        const stored: StoredInventory = { hash, models, at: now };
+        await ctx.storage.set(`inventory:${id}`, stored as unknown as JsonValue);
+      } catch (e) {
+        warn(`could not persist inventory: ${errorMessage(e)}`);
+      }
+      await ctx.provider.reload();
+      log(`published ${models.length} model(s)`);
+    } catch (e) {
+      error(`refresh failed: ${errorMessage(e)}`);
+    } finally {
+      inFlight = false;
+      if (pendingRefresh) {
+        pendingRefresh = false;
+        void refresh().catch((e) => error(`refresh failed: ${errorMessage(e)}`));
+      }
+    }
+  };
+
+  // --- SSE (after the first refresh attempt) ------------------------------
+  const scheduler = createScheduler({
+    now: () => Date.now(),
+    run: () => refresh(),
+  });
+  let sseClosed = false;
+  let sseAttempts = 0;
+  let sseRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let sseAbort: AbortController | null = null;
+
+  const sseConnect = async (): Promise<void> => {
+    if (sseClosed) return;
+    const prov = await readProvider();
+    if (!prov) {
+      // No URL yet: the stream never opened, so no "closed" warning — the
+      // refresh-side streak owns the misconfiguration log.
+      sseScheduleRetry(true);
+      return;
+    }
+    const ac = new AbortController();
+    sseAbort = ac;
+    try {
+      const res = await fetch(joinUrl(rootUrl(prov.baseURL), "/models/sse"), {
+        headers: { accept: "text/event-stream", ...prov.headers },
+        signal: ac.signal,
+      });
+      const outcome = connectOutcome(res.status, res.headers.get("content-type"));
+      if (outcome === "disabled") {
+        warn(`GET /models/sse returned HTTP ${res.status}; SSE disabled for this service (polling continues)`);
+        return;
+      }
+      if (outcome !== "open" || !res.body) {
+        if (!sseClosed) warn(`SSE connect failed (HTTP ${res.status}); retrying`);
+        sseScheduleRetry();
+        return;
+      }
+      sseAttempts = 0;
+      // (re)connect is a change signal: one catch-up refresh
+      scheduler.request();
+      const parser = createFrameParser();
+      const decoder = new TextDecoder();
+      for await (const chunk of res.body) {
+        if (sseClosed) break;
+        const payloads = parser.feed(decoder.decode(chunk, { stream: true }));
+        for (const payload of payloads) {
+          if (parseSseEvent(payload)) scheduler.request();
+        }
+      }
+      if (!sseClosed) sseScheduleRetry(); // clean end → reconnect
+    } catch {
+      if (!sseClosed && ac.signal.aborted === false) sseScheduleRetry();
+    }
+  };
+
+  const sseScheduleRetry = (silent = false): void => {
+    if (sseClosed) return;
+    sseAttempts += 1;
+    if (sseAttempts === 1 && !silent) warn("SSE stream closed; reconnecting");
+    sseRetryTimer = setTimeout(() => {
+      void sseConnect();
+    }, backoffDelay(sseAttempts));
+  };
+
+  return {
+    id,
+    opts,
+    source,
+    warn,
+    error,
+    refresh,
+    connectSse: sseConnect,
+    cleanup: () => {
+      sseClosed = true;
+      if (sseRetryTimer) clearTimeout(sseRetryTimer);
+      sseAbort?.abort();
+    },
+  };
+}
+
 export default Plugin.define({
   id: "llama-sync",
   async setup(ctx) {
-    const warn = (msg: string) => console.warn(`${TAG} ${msg}`);
     const error = (msg: string) => console.error(`${TAG} ${msg}`);
 
     // --- options -----------------------------------------------------------
@@ -148,229 +421,68 @@ export default Plugin.define({
       error(`could not read options.jsonc: ${errorMessage(e)}`);
       fileText = null;
     }
-    let opts: Options;
+    let resolved: Record<string, ProviderOptions>;
     try {
-      opts = resolveOptions(ctx.options, fileText);
+      resolved = resolveOptions(ctx.options, fileText);
     } catch (e) {
       error(`options.jsonc is malformed (${errorMessage(e)}); using ctx.options + built-in defaults`);
-      opts = resolveOptions(ctx.options, null);
+      resolved = resolveOptions(ctx.options, null);
     }
-    const dctx: DeriveContext = { warn, error };
+    if (Object.keys(resolved).length === 0) {
+      error("no providers configured: options must map each provider id to its options (or a bare base URL); plugin is inert");
+      return;
+    }
 
-    // --- seed source (previous run's stored inventory) ----------------------
-    const seed: Model.Info[] = await loadStored(ctx);
-    let lastHash: string | null = canonicalHash(seed);
-    const source = { models: seed };
+    // --- per-provider runtimes (seed = previous run's stored inventory) ----
+    const runtimes: ProviderRuntime[] = [];
+    for (const [id, providerOpts] of Object.entries(resolved)) {
+      const seed = await loadStored(ctx, id, (msg) => console.warn(`${TAG} ${id}: ${msg}`));
+      runtimes.push(createProviderRuntime(ctx, id, { ...providerOpts, providerID: id }, seed));
+    }
 
     // transform registration MUST precede the first refresh: the editor
-    // closure reads `source.models`, and a mid-refresh publish must never
-    // race an unregistered transform.
+    // closure reads each source.models, and a mid-refresh publish must
+    // never race an unregistered transform.
     await ctx.provider.transform((editor) => {
-      editor.models.set(opts.providerID, source.models);
+      for (const rt of runtimes) {
+        // Provision the provider record: the OpenAI-compatible package, an
+        // enabled activation, and the service settings the options supply.
+        // OpenCode folds the user's own provider config on top afterwards
+        // (a config entry wins per key), so the provisioned values are
+        // defaults, not a lock-in.
+        editor.update(rt.id, (p) => {
+          p.package = AISDK_PACKAGE;
+          p.activation = "enabled";
+          if (rt.opts.url !== null) {
+            p.settings = { ...(p.settings ?? {}), baseURL: rt.opts.url };
+          }
+          if (Object.keys(rt.opts.headers).length > 0) {
+            p.headers = { ...(p.headers ?? {}), ...rt.opts.headers };
+          }
+        });
+        editor.models.set(rt.id, rt.source.models);
+      }
     });
 
-    // --- provider lookup ----------------------------------------------------
-    let providerMissingWarned = false;
-    const readProvider = async (): Promise<{ baseURL: string; headers: Record<string, string> } | null> => {
-      try {
-        const res = await ctx.provider.get({ providerID: Provider.ID.make(opts.providerID) });
-        const data = res.data;
-        const settings = isRecord(data.settings) ? data.settings : {};
-        const baseURL =
-          typeof settings["baseURL"] === "string" && settings["baseURL"] !== ""
-            ? (settings["baseURL"] as string)
-            : null;
-        if (!baseURL) return null;
-        const headers: Record<string, string> = {};
-        if (isRecord(data.headers)) {
-          for (const [k, v] of Object.entries(data.headers)) {
-            if (typeof v === "string") headers[k] = v;
-          }
-        }
-        return { baseURL, headers };
-      } catch {
-        return null;
-      }
-    };
+    // --- first refresh, SSE, timers (per provider) -------------------------
+    const firstRefreshes = runtimes.map((rt) =>
+      rt.refresh().catch((e) => rt.error(`refresh failed: ${errorMessage(e)}`)),
+    );
+    await Promise.all(firstRefreshes);
 
-    // --- refresh ------------------------------------------------------------
-    let inFlight = false;
-    let pendingRefresh = false;
-
-    const refresh = async (): Promise<void> => {
-      if (inFlight) {
-        pendingRefresh = true;
-        return;
-      }
-      inFlight = true;
-      try {
-        const prov = await readProvider();
-        if (!prov) {
-          if (!providerMissingWarned) {
-            error(`provider "${opts.providerID}" not found or has no settings.baseURL; plugin is inert`);
-            providerMissingWarned = true;
-          }
-          return;
-        }
-
-        // 1. model list (excludeModels filters at the parse boundary: an
-        //    excluded id is absent for the rest of the refresh — no props
-        //    call, no props-cache entry, stale cache entries evict)
-        const listUrl = joinUrl(prov.baseURL, opts.modelsPath);
-        const fetched = await fetchModels(listUrl, prov.headers, opts.timeoutMs);
-        if (fetched === null) {
-          warn(`GET ${listUrl} failed; keeping last good inventory`);
-          return;
-        }
-        const entries = filterExcluded(fetched, opts.excludeModels);
-
-        // 2. props for eligible entries (concurrency 2)
-        const root = rootUrl(prov.baseURL);
-        const persisted: PropsCache = opts.propsCache ? await loadPropsCache(ctx, warn) : {};
-        const freshProps = new Map<string, ModelProps>();
-        const calls: { entry: ModelEntry; url: string }[] = [];
-        for (const e of entries) {
-          const call = propsCall(e, opts);
-          if (!call) continue;
-          const autoload = call.autoload ? "true" : "false";
-          calls.push({
-            entry: e,
-            url: `${joinUrl(root, opts.propsPath)}?model=${encodeURIComponent(e.id)}&autoload=${autoload}`,
-          });
-        }
-        await runPool(calls, 2, async (c) => {
-          const res = await fetchProps(c.url, prov.headers, opts.timeoutMs);
-          if (res.props) freshProps.set(c.entry.id, res.props);
-          else warn(`props for "${c.entry.id}": ${res.error}`);
-        });
-
-        // 3. props cache: write fresh, then evict/validate
-        let dirty = false;
-        const now = Date.now();
-        for (const [id, props] of freshProps) {
-          const old = persisted[id];
-          if (!old || !propsEqual(old.props, props)) {
-            persisted[id] = { at: now, props };
-            dirty = true;
-          }
-        }
-        const ctxSizes = new Map<string, number | null>();
-        for (const e of entries) ctxSizes.set(e.id, e.status ? ctxSizeFromArgs(e.status.args) : null);
-        const validated = evictAndValidate(persisted, ctxSizes);
-        if (validated.dirty) dirty = true;
-        const cache = validated.cache;
-        if (dirty && opts.propsCache) {
-          try {
-            await ctx.storage.set("props-cache", cache as unknown as JsonValue);
-          } catch (e) {
-            warn(`could not persist props cache: ${errorMessage(e)}`);
-          }
-        }
-
-        // 4. map + publish on change only
-        const propsFor = new Map<string, ModelProps>();
-        for (const e of entries) {
-          const p = selectProps(e.id, freshProps, cache);
-          if (p) propsFor.set(e.id, p);
-        }
-        const models = buildInventory(entries, propsFor, opts, dctx);
-        const hash = canonicalHash(models);
-        if (hash === lastHash) return;
-        lastHash = hash;
-        source.models = models;
-        try {
-          const stored: StoredInventory = { hash, models, at: now };
-          await ctx.storage.set("inventory", stored as unknown as JsonValue);
-        } catch (e) {
-          warn(`could not persist inventory: ${errorMessage(e)}`);
-        }
-        await ctx.provider.reload();
-        console.log(`${TAG} published ${models.length} model(s)`);
-      } catch (e) {
-        error(`refresh failed: ${errorMessage(e)}`);
-      } finally {
-        inFlight = false;
-        if (pendingRefresh) {
-          pendingRefresh = false;
-          void refresh().catch((e) => error(`refresh failed: ${errorMessage(e)}`));
-        }
-      }
-    };
-
-    // --- SSE (after the first refresh attempt) ------------------
-    const scheduler = createScheduler({
-      now: () => Date.now(),
-      run: () => refresh(),
-    });
-    let sseClosed = false;
-    let sseAttempts = 0;
-    let sseRetryTimer: ReturnType<typeof setTimeout> | null = null;
-    let sseAbort: AbortController | null = null;
-
-    const sseConnect = async (): Promise<void> => {
-      if (sseClosed) return;
-      const prov = await readProvider();
-      if (!prov) {
-        sseScheduleRetry();
-        return;
-      }
-      const ac = new AbortController();
-      sseAbort = ac;
-      try {
-        const res = await fetch(joinUrl(rootUrl(prov.baseURL), "/models/sse"), {
-          headers: { accept: "text/event-stream", ...prov.headers },
-          signal: ac.signal,
-        });
-        const outcome = connectOutcome(res.status, res.headers.get("content-type"));
-        if (outcome === "disabled") {
-          warn(`GET /models/sse returned HTTP ${res.status}; SSE disabled for this service (polling continues)`);
-          return;
-        }
-        if (outcome !== "open" || !res.body) {
-          if (!sseClosed) warn(`SSE connect failed (HTTP ${res.status}); retrying`);
-          sseScheduleRetry();
-          return;
-        }
-        sseAttempts = 0;
-        // (re)connect is a change signal: one catch-up refresh
-        scheduler.request();
-        const parser = createFrameParser();
-        const decoder = new TextDecoder();
-        for await (const chunk of res.body) {
-          if (sseClosed) break;
-          const payloads = parser.feed(decoder.decode(chunk, { stream: true }));
-          for (const payload of payloads) {
-            if (parseSseEvent(payload)) scheduler.request();
-          }
-        }
-        if (!sseClosed) sseScheduleRetry(); // clean end → reconnect
-      } catch (e) {
-        if (!sseClosed && ac.signal.aborted === false) sseScheduleRetry();
-      }
-    };
-
-    const sseScheduleRetry = (): void => {
-      if (sseClosed) return;
-      sseAttempts += 1;
-      if (sseAttempts === 1) warn("SSE stream closed; reconnecting");
-      sseRetryTimer = setTimeout(() => {
-        void sseConnect();
-      }, backoffDelay(sseAttempts));
-    };
-
-    const firstRefresh = refresh().catch((e) => error(`refresh failed: ${errorMessage(e)}`));
-    await firstRefresh;
-    if (opts.sse) void sseConnect();
-
-    const timer = setInterval(() => {
-      void refresh().catch((e) => error(`refresh failed: ${errorMessage(e)}`));
-    }, opts.refreshMs);
+    const timers: Array<ReturnType<typeof setInterval>> = [];
+    for (const rt of runtimes) {
+      if (rt.opts.sse) void rt.connectSse();
+      timers.push(
+        setInterval(() => {
+          void rt.refresh().catch((e) => rt.error(`refresh failed: ${errorMessage(e)}`));
+        }, rt.opts.refreshMs),
+      );
+    }
 
     return () => {
-      clearInterval(timer);
-      sseClosed = true;
-      if (sseRetryTimer) clearTimeout(sseRetryTimer);
-      sseAbort?.abort();
+      for (const t of timers) clearInterval(t);
+      for (const rt of runtimes) rt.cleanup();
     };
   },
 });

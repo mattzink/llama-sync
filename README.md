@@ -1,11 +1,11 @@
 # llama-sync
 
-OpenCode V2 plugin that keeps a **live model inventory** for a llama.cpp
-provider: it watches a `llama-server` (router or single-instance) over
-its management endpoints and publishes the models — with correct limits,
-capabilities, and thinking/reasoning **variants** — to OpenCode
-automatically. Add a preset on the service and it appears in `/models`
-without touching `opencode.jsonc`.
+OpenCode V2 plugin that keeps a **live model inventory** for one or more
+llama.cpp providers: one entry watches each configured `llama-server`
+(router or single-instance) over its management endpoints and publishes
+the models — with correct limits, capabilities, and thinking/reasoning
+**variants** — to OpenCode automatically. Add a preset on the service
+and it appears in `/models` without touching `opencode.jsonc`.
 
 OpenCode's built-in model discovery covers only Ollama, LM Studio, and
 vLLM; for any other OpenAI-compatible runtime its documentation
@@ -34,12 +34,19 @@ while the service changes.
   keeps showing the last known inventory, and the plugin never takes the
   OpenCode server down with it.
 
-The service URL is **not** a plugin option. The plugin reads
-`settings.baseURL` from the target provider's own config entry (it has
-to exist anyway — that's how OpenCode talks to the service), so there is
-exactly one source of truth. Provider-level `headers` (e.g.
-`Authorization` for a router behind `--api-key`) are forwarded on every
-request.
+The providers themselves need **no `opencode.jsonc` entry**: the plugin
+provisions each managed provider — the OpenAI-compatible package, an
+enabled activation, and the service settings (`url` and `headers`) — the
+same way a hand-written config entry would, so the plugin's own requests
+and OpenCode's chat requests both reach the service (and carry the
+headers). If you keep a `providers.<id>` entry for a managed provider,
+its values win per key over the provisioned ones.
+
+The service URL is the **`url` option**. The root form (no trailing
+`/v1`) is canonical — llama.cpp serves `/props` and `/models/sse` at the
+root — and a trailing `/v1` is tolerated and stripped where needed. A
+`providers.<id>` entry's `settings.baseURL` wins over the option, and
+`url` may be omitted entirely when one exists.
 
 ## Requirements
 
@@ -72,10 +79,33 @@ opencode plugin add github:mattzink/llama-sync   # or from git
 
 `opencode plugin add` writes a bare entry to your global config (the
 command prints which file) — that is all it can express (`plugin add`
-takes only a package spec, there is no options flag). That entry is
-fine as-is only if your provider is named `llamacpp` (the default
-`providerID`). Otherwise — or to override any other option — configure
-the provider as usual and replace the entry with the object form:
+takes only a package spec, there is no options flag). That entry has no
+options, so the plugin has no providers to manage and stays inert —
+replace it with the object form to configure at least one provider:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "llama-sync@latest",
+      "options": { "local-llama": "http://host:8080" }
+    }
+  ]
+}
+```
+
+The `options` object maps **provider id → service base URL** (a bare
+string) or **provider id → per-provider options** (an object; see
+[Options](#options)). One entry manages every provider in the map, and
+the plugin provisions each provider for OpenCode — the
+OpenAI-compatible package, an enabled activation, and the service
+settings — so no `providers` section is needed.
+
+**Existing `providers` entries keep working.** A `providers.<id>` entry
+for a managed provider still supplies that provider's settings — its
+values win per key over the provisioned ones — and the `url` option may
+be omitted entirely (the record's `settings.baseURL` becomes the URL
+source). The two forms compose:
 
 ```jsonc
 {
@@ -89,16 +119,24 @@ the provider as usual and replace the entry with the object form:
   "plugins": [
     {
       "package": "llama-sync",
-      "options": { "providerID": "local-llama" }
+      "options": { "local-llama": {} }
     }
   ]
 }
 ```
 
-If models never appear with a bare entry, check the log for
-`provider "llamacpp" not found or has no settings.baseURL; plugin is
-inert` — the provider name doesn't match and the entry needs the
-object form above.
+**Pre-map entries keep working.** A `options` object with a top-level
+`providerID` key (the single-provider flat form from before the map) is
+still read as one provider's options, named by that key — no migration
+needed; the map form above is preferred.
+
+If models never appear, check the log:
+`no providers configured: options must map each provider id to its
+options (or a bare base URL); plugin is inert` means the entry has no
+options at all, and
+`<id>: no service URL (no url option and no settings.baseURL in the
+provider record); provider is inert` means that provider's `url` is
+missing and no `providers.<id>` entry supplies one.
 
 **Keeping up to date.** An entry whose package spec names a moving
 target — `llama-sync@latest`, or a version range such as
@@ -117,27 +155,31 @@ opencode service restart
 Pinned entries (e.g. `llama-sync@1.0.42`) are skipped by updates by
 design — change the version in config to move them.
 
-**First boot.** The plugin re-seeds the provider from the inventory it
+**First boot.** The plugin re-seeds each provider from the inventory it
 stored on its previous run, so the models are present in `/models`
 immediately on restart. On a brand-new install (no stored inventory
-yet) the provider starts with no models for up to ~1 s: the plugin
-activates before the provider is fully registered, and the first
-successful SSE-connect retry (or, without SSE, the first poll)
-publishes them.
+yet) the models appear as soon as the first refresh succeeds — usually
+within ~1 s: the first refresh runs during plugin setup, and the SSE
+catch-up refresh (or, without SSE, the first poll) covers the startup
+window.
 
 ## Options
 
-Set options in the `options` object of your plugin entry (see
-[Install](#install)). If you're running from a checkout, you can
-instead keep them in an `options.jsonc` file next to `src/index.ts` —
-start from [`options.example.jsonc`](options.example.jsonc), which
-documents the full option set, key by key. When both are present they
-merge per key, with the `opencode.jsonc` value winning. A few of the
-important ones:
+The options object maps **provider id → per-provider options**: a bare
+string value is shorthand for `{ "url": "…" }`, and one entry manages
+every provider in the map. Set options in the `options` object of your
+plugin entry (see [Install](#install)); if you're running from a
+checkout, you can instead keep them in an `options.jsonc` file next to
+`src/index.ts` — start from
+[`options.example.jsonc`](options.example.jsonc), which documents the
+full option set, key by key. When both are present they merge per
+provider, per key, with the `opencode.jsonc` value winning. A few of
+the important ones (all per provider):
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `providerID` | `"llamacpp"` | Provider key in `opencode.jsonc` whose inventory is managed; also the entry the plugin reads `settings.baseURL` from |
+| `url` | `null` | The service's base URL (http/https). The root form (no trailing `/v1`) is canonical — llama.cpp serves `/props` and `/models/sse` at the root — and a trailing `/v1` is tolerated and stripped where needed. A `providers.<id>` config entry's `settings.baseURL` wins over the option; with neither present the provider is inert (one log line after a cycle) |
+| `headers` | `{}` | Headers sent on the plugin's own requests — and, via the provisioned provider record, on OpenCode's chat requests too. E.g. `Authorization` for a router behind `--api-key` |
 | `sse` / `refreshMs` | `true` / `30000` | The trigger pair: with SSE active, router events drive refreshes and the poll is the safety net that bounds staleness; on plain servers (or `sse: false`) the poll is the sole trigger |
 | `includeUnloaded` / `disableUnloaded` | `true` / `false` | Policy for router presets with `status.value === "unloaded"`: selectable (a service with on-demand loading can serve them), visible-but-disabled, or hidden. Inert on plain single-instance servers |
 | `excludeModels` | `"^models--"` | Discovered model names matching this regex (a JS regex source, `.test` semantics) are never registered — no props fetches, no props-cache entries, aliases targeting them are skipped. The default hides the `models--…` names the router assigns to models it discovers in the models directory rather than in the preset file (the Hugging Face cache layout `models--<org>--<repo>`); `null` disables the filter |

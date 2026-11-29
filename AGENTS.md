@@ -5,19 +5,23 @@ This file provides guidance to agents when working in this repository.
 ## Stack
 
 Single-package TypeScript plugin for **opencode v2** that keeps a
-**live model inventory** for a custom OpenAI-compatible provider backed
-by a llama.cpp service (router or plain single-instance
-`llama-server`). **No build step** — `package.json` `exports` point at
-`./src/index.ts` and opencode (Bun runtime) loads the TS source directly;
-pure, dependency-injected modules (`discover.ts`, `props.ts`,
-`sse.ts`, `map.ts`, `options.ts`, `hash.ts`) unit-tested with Vitest
-without an opencode runtime. `src/index.ts` is the only module that
-touches `ctx` — it owns
-the lifecycle, the two HTTP connections (models/props fetches, the SSE
-stream), and the `ctx.storage` plumbing, and delegates everything else
-to the pure core. `docs/design.md` is the canonical design doc — the
-source of truth for *why* the code is shaped the way it is (future
-work: `docs/futures.md`; testing: `docs/testing.md`).
+**live model inventory** for one or more custom OpenAI-compatible
+providers backed by llama.cpp services (router or plain
+single-instance `llama-server`); one plugin entry manages every
+provider in its options map and provisions each provider's registry
+record (OpenAI-compatible package, activation, service settings).
+**No build step** — `package.json` `exports` point at
+`./src/index.ts` and opencode (Bun runtime) loads the TS source
+directly; pure, dependency-injected modules (`discover.ts`,
+`props.ts`, `sse.ts`, `map.ts`, `options.ts`, `hash.ts`) unit-tested
+with Vitest without an opencode runtime. `src/index.ts` is the only
+module that touches `ctx` — it owns the per-provider lifecycle, the
+per-provider HTTP connections (models/props fetches, the SSE stream),
+the transform that provisions the provider records and publishes the
+inventories, and the `ctx.storage` plumbing, and delegates everything
+else to the pure core. `docs/design.md` is the canonical design doc —
+the source of truth for *why* the code is shaped the way it is
+(future work: `docs/futures.md`; testing: `docs/testing.md`).
 
 ## Commands
 
@@ -162,16 +166,20 @@ work: `docs/futures.md`; testing: `docs/testing.md`).
   opencode plugin `setup(ctx)` interface — no separate processes, no
   upstream opencode or llama.cpp changes, no standalone bin.
 - **Inventory only**: the plugin manages the model *inventory*, not
-  request behavior — the mapped `Model.Info` deliberately sets no
-  `settings`/`headers`/`body`/`package`/`family` (design §6.1), and the
-  plugin performs no model load/unload control (no
-  `POST /models/load` / `POST /models/unload`).
-- **One entry = one provider**: one plugin entry manages exactly one
-  `providerID`. Multi-provider setups nominally take multiple `plugins`
-  entries, but the opencode supervisor collapses same-package entries to
-  the last one (design §9.2) — a second provider with the same package
-  is silently ineffective, so a real second entry needs a distinct
-  package target (futures.md §1.3).
+  per-model request behavior — the mapped `Model.Info` deliberately
+  sets no `settings`/`headers`/`body`/`package`/`family` (design
+  §6.1), and the plugin performs no model load/unload control (no
+  `POST /models/load` / `POST /models/unload`). It *does* provision the
+  provider record (package, activation, `settings`, `headers` — design
+  §7.1): those are provider-level defaults the user's own config entry
+  overrides per key, not per-request fields.
+- **One entry = every provider in the options map**: the options object
+  maps provider id → options (a bare string is `{ url }` shorthand), and
+  each id gets its own runtime, storage keys, and log prefix. A second
+  provider is a second map key — no second `plugins` entry. The
+  supervisor still collapses same-package entries to the last one
+  (design §9.2), so a duplicate `llama-sync` entry is silently
+  ineffective.
 
 ### Documentation updates
 

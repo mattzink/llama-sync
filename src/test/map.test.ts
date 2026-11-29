@@ -11,7 +11,7 @@ import {
   type DeriveContext,
 } from "../map.js";
 import { parseModelsList, type ModelEntry } from "../discover.js";
-import { BUILTIN_OPTIONS, type Options } from "../options.js";
+import { BUILTIN_PROVIDER_OPTIONS, type Options } from "../options.js";
 import { parseProps, type ModelProps } from "../props.js";
 
 const fixture = (name: string): unknown =>
@@ -27,7 +27,7 @@ function dctx(): DeriveContext & { warnings: string[]; errors: string[] } {
 }
 
 function opts(over: Partial<Options> = {}): Options {
-  return { ...BUILTIN_OPTIONS, providerID: "gpuz", ...over };
+  return { providerID: "gpuz", ...BUILTIN_PROVIDER_OPTIONS, ...over };
 }
 
 /** Qwen props, current build: the service reports its effort levels. */
@@ -129,7 +129,7 @@ describe("limit.context precedence (override ▸ props ▸ --ctx-size ▸ meta �
 
   it("defaults when nothing is available", () => {
     const info = deriveModel(entry("m"), null, opts(), undefined, dctx());
-    expect(info!.limit.context).toBe(BUILTIN_OPTIONS.defaults.limit.context);
+    expect(info!.limit.context).toBe(BUILTIN_PROVIDER_OPTIONS.defaults.limit.context);
   });
 
   it("malformed --ctx-size is skipped (falls through to meta)", () => {
@@ -253,13 +253,13 @@ describe("variant derivation", () => {
   });
 
   it("autoVariants false → defaults.variants (no derivation)", () => {
-    const o = opts({ autoVariants: false, defaults: { ...BUILTIN_OPTIONS.defaults, variants: [{ id: "fixed" }] } });
+    const o = opts({ autoVariants: false, defaults: { ...BUILTIN_PROVIDER_OPTIONS.defaults, variants: [{ id: "fixed" }] } });
     expect(deriveModel(loadedEntry(), p, o, undefined, dctx())!.variants.map((v) => v.id)).toEqual(["fixed"]);
   });
 
   it("no props → defaults.variants / []", () => {
     expect(deriveModel(loadedEntry(), null, opts(), undefined, dctx())!.variants).toEqual([]);
-    const o = opts({ defaults: { ...BUILTIN_OPTIONS.defaults, variants: [{ id: "d1" }] } });
+    const o = opts({ defaults: { ...BUILTIN_PROVIDER_OPTIONS.defaults, variants: [{ id: "d1" }] } });
     expect(deriveModel(loadedEntry(), null, o, undefined, dctx())!.variants.map((v) => v.id)).toEqual(["d1"]);
   });
 
@@ -440,7 +440,7 @@ describe("exclusion filter (excludeModels)", () => {
 
   it("default pattern drops the models-- prefix, keeps everything else", () => {
     const es = [mk("qwen3.8-27b"), mk("models--org--repo"), mk("models--x"), mk("inkling")];
-    expect(ids(filterExcluded(es, BUILTIN_OPTIONS.excludeModels))).toEqual(["qwen3.8-27b", "inkling"]);
+    expect(ids(filterExcluded(es, BUILTIN_PROVIDER_OPTIONS.excludeModels))).toEqual(["qwen3.8-27b", "inkling"]);
   });
 
   it("custom pattern; .test semantics (unanchored = substring match)", () => {

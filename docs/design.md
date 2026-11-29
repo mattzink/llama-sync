@@ -14,14 +14,18 @@ future work, see [`futures.md`](futures.md).
 ## 1. Purpose
 
 `llama-sync` is an **OpenCode V2 plugin** that keeps a **live model
-inventory** for a custom OpenAI-compatible provider backed by a llama.cpp
-service (`llama-server`, or its router mode with multiple presets). It
-watches the service's management endpoints — `GET /models` for the list,
+inventory** for one or more custom OpenAI-compatible providers backed by
+llama.cpp services (`llama-server`, or its router mode with multiple
+presets). One plugin entry manages every provider in its options map. It
+watches each service's management endpoints — `GET /models` for the list,
 `GET /props` for per-model knowledge, and the router's `GET /models/sse`
 stream for change notification where present — and publishes the models to
 OpenCode's provider registry with correct limits, capabilities, and
 thinking/reasoning **variants**, so that models never have to be listed by
-hand in `opencode.jsonc`.
+hand in `opencode.jsonc`. The plugin also provisions each managed
+provider's registry record (the OpenAI-compatible package, an enabled
+activation, the service settings), so the providers need no
+`opencode.jsonc` entry at all (§7.1).
 
 OpenCode has built-in model discovery only for **Ollama**, **LM Studio**,
 and **vLLM**; for any other OpenAI-compatible runtime its documentation
@@ -40,7 +44,7 @@ router-only field are in [§3.4](#34-router-vs-plain-single-instance).
 
 What OpenCode gets:
 
-- **Dynamic inventory** — the managed provider's model list is fetched
+- **Dynamic inventory** — each managed provider's model list is fetched
   from `GET {baseURL}/models` at plugin load and refreshed on service
   events and by a periodic safety-net poll while the OpenCode service runs.
 - **No restart to see changes** — adding or removing a model on the
@@ -63,15 +67,14 @@ it never throws out of `setup(ctx)` — the OpenCode server keeps running in
 every failure mode.
 
 **Non-goals:** no model load/unload control (no `POST /models/load` /
-`POST /models/unload`); no multi-service configuration in one plugin entry
-(one entry manages one `providerID`; a second provider takes a second
-`plugins` entry — but same-package entries collapse, §9.2); no auth of
-its own (the plugin's own requests reuse the
-provider entry's top-level `headers` when present,
-[§7.1](#71-the-service-url-is-not-an-option)); no TUI extension; no V1
-compatibility; no changes to the provider's chat runtime or package — the
-plugin manages the *inventory*, not request behavior; no retention of the
-`/props` jinja `chat_template` ([§3.2](#32-get-props--per-model-properties)).
+`POST /models/unload`); no per-model request behavior — the mapped
+`Model.Info` deliberately sets no `settings`, `headers`, `body`,
+`package`, or `family` (§6.1); the plugin provisions the provider
+*record* (package, activation, settings, headers — §7.1) but never
+per-request fields; no auth of its own (it forwards the headers the
+options or the user's provider config supply, §7.1); no TUI extension;
+no V1 compatibility; no retention of the `/props` jinja `chat_template`
+([§3.2](#32-get-props--per-model-properties)).
 
 ## 2. Architecture
 
@@ -108,8 +111,10 @@ llama-sync/
 │                               #   start/reuse/stop/wipe the isolated
 │                               #   opencode instance (testing.md §3.1)
 └── src/
-    ├── index.ts                # Plugin.define entry: lifecycle, refresh loop,
-    │                           #   SSE connection, ctx.storage plumbing
+    ├── index.ts                # Plugin.define entry: per-provider
+    │                           #   lifecycle, refresh loop, SSE connection,
+    │                           #   provider-record provisioning,
+    │                           #   ctx.storage plumbing
     ├── discover.ts             # fetch + defensive parse of GET /models (pure)
     ├── props.ts                # fetch + whitelist parse of GET /props (drops
     │                           #   jinja; caps + the structured effort levels);
@@ -118,8 +123,10 @@ llama-sync/
     │                           #   scheduler, backoff schedule (pure); the live
     │                           #   connection lives in index.ts
     ├── map.ts                  # (entry, props, options) → Model.Info (pure)
-    ├── options.ts              # option resolution: ctx.options ▸ options.jsonc
-    │                           #   ▸ built-in defaults (pure)
+    ├── options.ts              # option resolution: the provider id →
+    │                           #   options map (ctx.options ▸
+    │                           #   options.jsonc ▸ built-ins, per provider,
+    │                           #   per key) (pure)
     ├── hash.ts                 # canonical change-detection hash (pure)
     └── test/                   # suites + captured/synthesized JSON fixtures
 ```
@@ -142,12 +149,12 @@ and are unaffected.
 
 | Module | Role | Purity |
 | --- | --- | --- |
-| `src/index.ts` | `Plugin.define` entry: option resolution, seed load, transform registration, the refresh loop, the live SSE connection, `ctx.storage` plumbing, cleanup on dispose | the **only** module that touches `ctx` |
+| `src/index.ts` | `Plugin.define` entry: option resolution into the provider map, per-provider seed load, the transform registration (record provisioning + inventory publish), the per-provider refresh loop and live SSE connection, `ctx.storage` plumbing, cleanup on dispose | the **only** module that touches `ctx` |
 | `src/discover.ts` | `GET {baseURL}{modelsPath}` fetch + defensive parse into the minimal `ModelEntry` projection; the shared bounded `fetchHttp` helper; `--ctx-size` extraction; status classification and the props-call gate | pure (fetch injected) |
 | `src/props.ts` | `GET {rootURL}{propsPath}` fetch + **whitelist parse** into the `ModelProps` projection (the jinja template never survives); the structured effort-level read of §6.2; the props-cache merge/evict/validate helpers | pure (fetch injected) |
 | `src/sse.ts` | SSE frame parser, event validation, burst-coalescing scheduler (`createScheduler`), reconnect backoff schedule, connect-outcome classification (404/405 → disabled) | pure |
 | `src/map.ts` | `buildInventory`: each `ModelEntry` (+ props projection + options) → `Model.Info` via the derivation chain of [§6](#6-mapping-to-modelinfo); aliases; the `excludeModels` filter (`filterExcluded`, §7.2); `selectProps` (fresh ▸ cached ▸ null) | pure |
-| `src/options.ts` | `resolveOptions`: `ctx.options` ▸ `options.jsonc` sibling ▸ built-in defaults, per top-level key, with validation and non-throwing fallbacks; the tiny JSONC stripper | pure |
+| `src/options.ts` | `resolveOptions`: the provider id → options map (bare-string shorthand; the legacy flat `providerID` form), resolved per provider and per key — `ctx.options` ▸ `options.jsonc` sibling ▸ built-in defaults — with validation and non-throwing fallbacks; the tiny JSONC stripper | pure |
 | `src/hash.ts` | `canonicalHash` over the inventory projection, `stableStringify`, `sha256Hex` | pure |
 
 **Pure core.** Every module except `src/index.ts` takes
@@ -162,17 +169,26 @@ everything else.
 
 - `Plugin.define({ id, setup(ctx) })`; `setup` may return a cleanup
   function (called on config reload / dispose).
-- `ctx.provider.transform(editor => editor.models.set(providerID,
-  models))` — *replaces* the provider's inventory; transforms replay in
-  order onto a fresh value on every registry rebuild, so the callback
-  reads from a mutable closure-held source.
+- `ctx.provider.transform(editor => …)` — registers a fold over the
+  provider registry: `editor.update(id, fn)` mutates a provider record
+  (the editor rewrites the record's `package` through the core's native
+  package table on every update, §7.1), and `editor.models.set(id,
+  models)` *replaces* that provider's inventory. Transforms replay in
+  registration order onto a fresh base on every registry rebuild — so the
+  callback reads its inventories from mutable closure-held sources, and
+  the provisioned record values are re-applied on every rebuild before the
+  user's own `providers` config is folded on top (§7.1).
 - `ctx.provider.reload()` — republishes after the captured source changed.
-- `ctx.provider.get({ providerID })` — the target provider's own
-  `settings.baseURL` and top-level `headers`; the source of the service
-  URL *and* auth headers for the plugin's own requests ([§7.1](#71-the-service-url-is-not-an-option)).
-- `ctx.storage.get/set` — durable JSON scoped to the plugin: the last-good
-  inventory (`"inventory"`) and the props cache (`"props-cache"`).
-- `ctx.options` — plugin options from the object-form `plugins` entry.
+- `ctx.provider.get({ providerID })` — the current provider record after
+  the full fold: the plugin's provisioned values with the user's own
+  `providers` entry merged over them. The plugin reads the service URL
+  (the record's `settings.baseURL` ▸ the `url` option) and the headers for
+  its own requests from this record ([§7.1](#71-the-service-url-is-an-option)).
+- `ctx.storage.get/set` — durable JSON scoped to the plugin, per provider:
+  the last-good inventory (`"inventory:<providerID>"`) and the props cache
+  (`"props-cache:<providerID>"`).
+- `ctx.options` — plugin options from the object-form `plugins` entry: a
+  provider id → options map (§7.2).
 - Model construction: `{ ...Model.Info.default(providerID,
   Model.ID.make(id)), … }` with the `Provider.ID` / `Model.ID` branded
   constructors; aliasing uses OpenCode's native mechanism — `id` is the
@@ -183,12 +199,12 @@ everything else.
 
 ```mermaid
 flowchart TD
-    A["setup(ctx)"] --> B["resolve options"]
-    B --> C["load stored inventory<br/>(seed source, may be empty)"]
-    C --> D["register provider transform<br/>(models.set, closure-held source)"]
-    D --> E["first refresh"]
-    E --> F["open SSE (router only;<br/>404/405 → disabled for life)"]
-    F --> G["start safety-net poll timer"]
+    A["setup(ctx)"] --> B["resolve options<br/>(provider id → options map)"]
+    B --> C["per provider: load stored inventory<br/>(seed source, may be empty)"]
+    C --> D["register provider transform<br/>(provision records, models.set,<br/>closure-held sources)"]
+    D --> E["per provider: first refresh"]
+    E --> F["per provider: open SSE (router only;<br/>404/405 → disabled for life)"]
+    F --> G["per provider: start safety-net poll timer"]
     G --> H{"refresh trigger:<br/>timer · SSE event · SSE (re)connect"}
     H --> I["GET /models → entries"]
     I --> J["GET /props per running entry<br/>(concurrency 2; whitelist parse)"]
@@ -477,8 +493,8 @@ Source-verified against b11277 (router `server_models` manager,
   public set (`/health`, `/v1/health`, the frontend assets — metrics is
   not public); `/models/sse` is not in it. A router run with
   `--api-key` requires the SSE connection to carry the same `Authorization`
-  / `X-Api-Key` the provider entry already uses for chat — the plugin
-  sends the provider's `headers` on it (§7.1).
+  / `X-Api-Key` the provider record already uses for chat — the plugin
+  sends the record's `headers` on it (§7.1).
 - **Sleep:** the sleep-on-idle logic exists only in the server context
   (child inference processes); the router parent never sleeps — a
   persistent SSE connection neither wakes anything nor is dropped by
@@ -545,40 +561,54 @@ The matrix (source-verified on b11277):
 
 ```
 setup(ctx):
-  1. resolve options (ctx.options ▸ options.jsonc sibling ▸ built-ins)
-  2. read the stored inventory (previous run's output — the seed source)
-  3. register the provider transform with the seed source
-  4. first refresh (regardless of outcome)
-  5. open SSE (router only; 404/405 → disabled for the plugin's life)
-  6. start the safety-net poll timer
-  7. on config reload / dispose: clear timer, close SSE
+  1. resolve options: provider id → options (ctx.options ▸
+     options.jsonc sibling ▸ built-ins); empty map → one error, inert return
+  2. per provider: read the stored inventory (previous run's output —
+     the seed source)
+  3. register the provider transform: provision each provider record
+     (package, activation, settings, headers) and set each provider's
+     inventory from its seed source
+  4. per provider: first refresh (regardless of outcome)
+  5. per provider: open SSE (router only; 404/405 → disabled for that
+     provider's life)
+  6. per provider: start the safety-net poll timer
+  7. on config reload / dispose: clear timers, close SSE
 ```
 
 Ordering notes:
 
 - **The transform is registered *before* the first refresh.** Transforms
-  replay in order onto a fresh value on every registry rebuild, so the
+  replay in order onto a fresh base on every registry rebuild, so the
   editor closure must read from the mutable `source.models` — and a
   mid-refresh publish must never race an unregistered transform. The
   registry therefore always has a (possibly empty or stale) inventory for
-  the provider from the moment the plugin is active.
-- **`ctx.storage` pre-seeding.** A restart shows the previous inventory
-  immediately even if the service is momentarily unreachable: the seed
-  source is the stored `Model.Info[]` from the last run, not the network.
-  (The first boot of a brand-new install, with nothing stored, has the
-  startup race of §9.2 instead.)
+  each provider from the moment the plugin is active, and the provisioned
+  record values are re-applied on every rebuild.
+- **`ctx.storage` pre-seeding.** A restart shows each provider's previous
+  inventory immediately even if the service is momentarily unreachable:
+  the seed source is the stored `Model.Info[]` from the last run, not the
+  network. (The first boot of a brand-new install, with nothing stored,
+  has the startup race of §9.2 instead.)
 - `source.models` and the inventory cache hold **mapped `Model.Info[]`**
   — never raw endpoint payloads — so restarts replay a ready-to-publish
   inventory and the jinja `chat_template` can never reach storage (§3.2).
   The props cache holds only the whitelisted scalar projection
   (booleans, numbers, the bounded effort-level name set) — never the
   template either (§8).
+- **The provisioned record is defaults, not lock-in.** The plugin's
+  transform runs before the internal transform that folds the user's own
+  `providers` config (§7.1), and that fold wins per key on every rebuild —
+  so a `providers.<id>` entry overrides any provisioned value, and a
+  provider absent from both the options map and the config entry is
+  unmanaged (no inventory, no provisioning).
 - **Provider lookup is re-read on every poll and on every SSE
-  connect.** `settings.baseURL` (and the top-level `headers`) come from
-  the target provider's own config entry each time (§7.1) — a config edit
-  takes effect on the next cycle with no plugin restart. If the provider
-  entry (or its `settings.baseURL`) is missing, the plugin logs one error
-  and stays inert (no polling, no inventory writes).
+  connect.** The effective service URL (the record's `settings.baseURL`
+  ▸ the `url` option) and the record's top-level `headers` come from the
+  current provider record each time (§7.1) — a config edit takes effect
+  on the next cycle with no plugin restart. If no URL can be read, the
+  provider stays inert (no polling, no inventory writes) and the
+  misconfiguration is logged once the missingness has persisted across a
+  cycle (§9.1, §9.2).
 
 Publishing is change-driven: the inventory is republished only when its
 canonical hash changes (§5 step 6), then stored in `ctx.storage` and
@@ -591,8 +621,10 @@ runs.
 
 1. **Model list.** `GET {baseURL}{modelsPath}` with an
    `AbortController` timeout (`timeoutMs`, default 5000). `baseURL` is
-   the target provider's `settings.baseURL`, read from its own config
-   entry and **re-read on every poll** (§7.1).
+   the effective service URL — the provider record's `settings.baseURL`,
+   falling back to the `url` option — **re-read from the current record
+   on every poll** (§7.1). The record's top-level headers ride on every
+   fetch the plugin makes (models list, props, SSE).
 2. **Parse + filter** `data[]` (defensive: non-array/missing → the whole
    refresh fails, last-good kept, step 9), then drop entries whose id
    matches `excludeModels` (§7.2): an excluded id is treated as absent
@@ -701,7 +733,7 @@ Every `Model.Info` property is either derived or explicitly left unset:
 | --- | --- |
 | `id` *(required)* | `e.id` — the `/models` entry id (router: canonical name / preset alias; plain: the loaded model's name) |
 | `modelID` *(required)* | `e.id` (same as `id`); an alias entry uses the target's id instead (§6.3) |
-| `providerID` *(required)* | option `providerID` (default `"llamacpp"`) |
+| `providerID` *(required)* | the provider id this entry manages — the options map key (or the legacy flat form's `providerID` key, §7.2) |
 | `name` *(required)* | `o.name` ?? prettified `e.id` (spaces + title case on `-` / `_` / whitespace runs; dots are kept — in model ids they mark version decimals like `3.8` or `1.5b`, never word breaks) — the endpoint exposes no display name |
 | `variants` *(required)* | `o.variants` ?? (if `autoVariants` && `p` → derive, §6.2) ?? `defaults.variants` ([]) — then `o.extraVariants` merged in (§6.3) |
 | `time.released` *(required)* | `e.created * 1000` ?? 0 — `created` is Unix **seconds** and is list-build time in *both* modes, not a release date (§3.4); `time.released` is **milliseconds**. A display-only proxy |
@@ -820,27 +852,76 @@ an unloaded model presents.
 
 ## 7. Configuration
 
-### 7.1 The service URL is not an option
+### 7.1 The service URL is an option
 
-The plugin reads `settings.baseURL` from the target provider's own
-`opencode.jsonc` entry (`ctx.provider.get({ providerID })`, re-read on
-every poll and on every SSE connect, §4). The provider has to be
-configured anyway — it is how OpenCode chats with the service — so there
-is exactly one source of truth, and a config edit takes effect on the
-next cycle. If the provider entry (or its `settings.baseURL`) is missing,
-the plugin logs one error and stays inert (no polling, no inventory
-writes).
+The `url` option (§7.2) is the service's base URL. The root form (no
+trailing `/v1`) is canonical — llama.cpp serves `/props` and `/models/sse`
+at the root — and a trailing `/v1` is tolerated and stripped for those
+endpoints. A `providers.<id>` config entry's `settings.baseURL` wins over
+the option when present, and with neither present the provider is inert
+(§9.1).
 
-If the provider entry has **top-level `headers`** (a sibling of
-`settings`, e.g. `Authorization` for a router behind `--api-key`), they
-are sent on every plugin request — the discovery fetches, the props
-fetches, and the SSE connection, all of which the API-key middleware
-covers (§3.3). No separate URL or auth option exists.
+**Provisioning.** The provider needs no `providers.<id>` entry at all:
+the plugin's transform (§2.3) writes one into the provider registry —
+the OpenAI-compatible AI-SDK package, an `enabled` activation, and the
+`settings.baseURL` / top-level `headers` the options supply — so OpenCode
+can chat with the service without any user configuration. Both the
+plugin's own requests and OpenCode's chat requests then use the same
+record: one source of truth, with the user's own config able to override
+any of it.
+
+Mechanics (verified against the pinned `@opencode/plugin` types and the
+opencode core):
+
+- The provider registry rebuilds its state by replaying **every**
+  registered transform, in registration order, onto a fresh base. The
+  plugin is activated in the plugin stage that runs *before* the
+  internal stage containing the transform that folds the user's own
+  `providers` config, so on every rebuild the provisioned values are
+  applied first and the user config on top of them. The fold merges per
+  key — `settings` per leaf, `headers` per header key — and a config
+  value always wins.
+- The editor rewrites the record's `package` through the core's native
+  package table on every `update`: `aisdk:@ai-sdk/openai-compatible`
+  becomes the bundled `@opencode/ai/providers/openai-compatible` package,
+  and the record gains `settings.provider` (the provider id) so the
+  compatible package reports the provider's own identity instead of the
+  generic `openai-compatible` name. A provisioned record is therefore
+  `{ package: "@opencode/ai/providers/openai-compatible",
+  activation: "enabled", settings: { baseURL, provider }, headers }`.
+- The plugin reads the *result*: `ctx.provider.get({ providerID })`
+  (re-read on every poll and on every SSE connect, §4) returns the record
+  after the fold. The effective URL is the record's `settings.baseURL`
+  first — in steady state that is the post-fold value, so a config entry
+  wins — falling back to the `url` option. The record's top-level
+  `headers` are sent on every plugin request (models list, props, SSE —
+  all of which the API-key middleware covers, §3.3), and they ride on
+  OpenCode's chat requests through the same record.
+
+**Startup window.** The activation stages are not strictly ordered
+against the plugin's first record read: on a brand-new install — and
+again on a config reload, where the re-activation re-runs `setup` before
+the internal transforms re-register — the first read can predate the
+config fold. With a `url` option the window is unobservable (the URL is
+available from the first read); with a config-entry URL the first cycle
+can see no URL, and the missing-URL error fires only once the missingness
+has persisted across a cycle (§9.1, §9.2) — a benign race stays silent,
+a real misconfiguration logs exactly one line.
 
 ### 7.2 The option set
 
-Resolution order per top-level key (shallow): `ctx.options` (the
-object-form `plugins` entry) ▸ an `options.jsonc` sibling of
+The options object maps **provider id → per-provider options**: a bare
+string value is shorthand for `{ "url": "…" }`, and one plugin entry
+manages every provider in the map. An options object with a string
+`providerID` key is the legacy flat form — one provider's options, named
+by that key — and is still accepted; the detection is per source, so a
+legacy `options.jsonc` and a map-form `ctx.options` (or vice versa)
+resolve independently. A map that literally names a provider
+`providerID` is ambiguous and reads as the legacy form (the legacy read
+wins).
+
+Resolution order, per provider and per key (shallow): `ctx.options`
+(the object-form `plugins` entry) ▸ an `options.jsonc` sibling of
 `src/index.ts` (checkouts only — npm installs ship none; copy
 [`options.example.jsonc`](../options.example.jsonc)) ▸ built-in defaults.
 The sibling file is parsed with a tiny string-aware JSONC stripper
@@ -848,17 +929,21 @@ The sibling file is parsed with a tiny string-aware JSONC stripper
 
 Invalid values for a key fall back to the next source (no throw), except
 a malformed JSONC file, which is logged and skipped (re-resolved without
-it). Two keys merge per leaf instead of per key, because a partial user
-entry must not clobber built-in sub-values: `defaults` (built-in ▸ file
-▸ ctx, per leaf) and `overrides` (per model id, then per field) — and
-`aliases` per alias key.
+it). A few keys merge per leaf instead of per key, because a partial user
+entry must not clobber the other source's sub-values: `headers` (per
+header key, ctx ▸ file), `defaults` (built-in ▸ file ▸ ctx, per leaf),
+`overrides` (per model id, then per field) — and `aliases` per alias key.
 
 The full option set — every key, its type, default, and what it does —
 is documented in [`options.example.jsonc`](../options.example.jsonc) and
-the [README](../README.md). The keys with real semantics behind them:
+the [README](../README.md). The keys with real semantics behind them
+(all per provider):
 
-- `providerID` — the provider whose inventory is managed **and** the
-  entry the service URL is read from (§7.1); they must match the config.
+- `url` — the service's base URL; a `providers.<id>` config entry's
+  `settings.baseURL` wins over it, and with neither present the provider
+  is inert (§7.1).
+- `headers` — sent on the plugin's own requests and, via the provisioned
+  record, on OpenCode's chat requests too (§7.1).
 - `sse` / `refreshMs` — the trigger pair: with SSE active, events drive
   refreshes and the poll is the staleness-bounding safety net (the stream
   has no keepalive, §3.3); on plain servers or with `sse: false` the poll
@@ -888,20 +973,27 @@ the [README](../README.md). The keys with real semantics behind them:
 The plugin loads from an explicit `plugins` entry only — never from a
 discovery path (a directory under a `plugins/` discovery dir would load
 twice: once by discovery, once by the entry). The object-form entry is
-what delivers `ctx.options`; a bare entry works only when the provider
-is named `llamacpp` (the default `providerID`). Install paths: npm spec
-(`llama-sync`), git spec (`github:mattzink/llama-sync`), or a local
+what delivers `ctx.options`; a bare entry leaves the options map empty,
+so the plugin logs one error and stays inert (§9.1). Install paths: npm
+spec (`llama-sync`), git spec (`github:mattzink/llama-sync`), or a local
 directory path (development). The repository root is deliberately kept
 **outside** any discovery path.
 
 ## 8. Persistence and change detection
 
-`ctx.storage` (durable JSON, scoped to this plugin) holds two rows:
+`ctx.storage` (durable JSON, scoped to this plugin) holds two rows
+**per provider**, keyed `"<row>:<providerID>"`:
 
 | Key | Shape | Written |
 | --- | --- | --- |
-| `"inventory"` | `{ hash, models: Model.Info[], at }` — the *mapped* inventory | only on a publish (hash change, §5 step 8) |
-| `"props-cache"` | `{ <model-id>: { at, props: ModelProps } }` — the whitelisted projection | only when dirty (§5 step 4) |
+| `"inventory:<providerID>"` | `{ hash, models: Model.Info[], at }` — the *mapped* inventory | only on a publish (hash change, §5 step 8) |
+| `"props-cache:<providerID>"` | `{ <model-id>: { at, props: ModelProps } }` — the whitelisted projection | only when dirty (§5 step 4) |
+
+Pre-map installs stored the rows under the bare keys `"inventory"` /
+`"props-cache"`; after the upgrade those rows persist untouched — the
+plugin reads only the namespaced keys, so an old install's stored
+inventory is not re-seeded and the first post-upgrade refresh republishes
+from the live service.
 
 **Inventory (last-good semantics).** On startup the stored inventory is
 the seed source for the transform — a restart shows the previous models
@@ -940,13 +1032,14 @@ inventory.** Every failure path logs and degrades:
 
 | Failure | Behavior |
 | --- | --- |
-| provider entry or `settings.baseURL` missing | one error log; the plugin stays inert (no polling, no writes) |
+| options map empty (no providers configured anywhere) | one error log; the plugin stays inert (no runtimes at all) |
+| no service URL for a provider (no `url` option, no `settings.baseURL` in the record) | one error log **after the missingness persists across a cycle** (the config fold can lag the first read, §9.2); that provider stays inert until a URL appears |
 | `options.jsonc` malformed | one error log; options re-resolved from `ctx.options` + built-ins |
 | invalid option value (any key) | silent fallback to the next source (no log, no throw) |
 | `GET /models` fails (network, timeout, HTTP, bad shape) | one warn; last-good inventory kept; never publishes an empty list on a failed fetch |
 | per-model `GET /props` fails | `null` for that model; the §6.1 fallback chain (cache → args/meta → defaults) applies; never aborts the refresh; logged as `HTTP <status>: <error.message>` only (§3.2) |
 | `ctx.storage` get/set fails | one warn; the in-memory state continues (degraded to no persistence for that operation) |
-| SSE connect 404/405 | one warn; SSE disabled for the plugin's life (polling continues) |
+| SSE connect 404/405 | one warn; SSE disabled for that provider's life (polling continues) |
 | SSE connect/transient failure | one warn; retry with backoff 1 s → 60 s |
 | SSE stream end (clean or error) | one warn; reconnect with backoff + catch-up refresh |
 | refresh throws (unexpected) | one error log; in-flight state reset; the next trigger retries |
@@ -957,14 +1050,22 @@ Plugin `setup` is not run at process start: the supervisor activates it
 when the provider/model registry is first resolved, in practice on the
 first request that touches provider or model data. A freshly started
 service can therefore be silent for a while, and the inert pass plus
-recovery below can appear only after the first API traffic. `setup`
-runs **before** the provider is fully registered, so the first refresh
-is inert ("provider not found or has no `settings.baseURL`") and the
-first SSE attempt can fail; recovery comes within ~1 s via the
-SSE-retry catch-up refresh (plain servers: the first `refreshMs` poll).
-With a stored inventory, the models are seeded from storage at t = 0
-regardless — the pre-seed is what makes a restart show the inventory
-immediately.
+recovery below can appear only after the first API traffic. The
+activation stages are not strictly ordered against the plugin's first
+record read: the user's `providers` config is folded onto the records by
+a later internal stage (§7.1), so on a brand-new install — and again on
+a config reload, where the re-activation re-runs `setup` before the
+internal transforms re-register — the first read can predate the fold.
+With a `url` option the window is unobservable (the URL is available from
+the first read); with a config-entry URL the first cycle can see no URL,
+and the plugin treats a missing URL as a misconfiguration only once it
+has persisted across a cycle (§9.1) — a benign race stays silent, a real
+one logs exactly one line. The SSE connect that finds no URL retries
+silently (the stream never opened, so there is nothing to report).
+Recovery otherwise comes within ~1 s via the SSE-retry catch-up refresh
+(plain servers: the first `refreshMs` poll). With a stored inventory,
+the models are seeded from storage at t = 0 regardless — the pre-seed is
+what makes a restart show the inventory immediately.
 
 The supervisor loads plugins in the background, and the server answers
 provider/model endpoints without waiting for activation: right after
@@ -986,9 +1087,11 @@ connection.
 The supervisor also keys loaded packages by entry target, so **multiple
 `plugins` entries for the same package collapse to one**: the last
 entry's options win, and the earlier entries are never activated —
-their `setup` never runs and they leave no log lines at all. A
-"second provider, second `plugins` entry" configuration with the same
-package is therefore silently ineffective (futures.md §1.3).
+their `setup` never runs and they leave no log lines at all. The map
+form (§7.2) makes a second entry unnecessary — a second provider is a
+second key in the same entry — but the collapse itself remains: a
+second `llama-sync` entry in the same `plugins` array is silently
+ineffective.
 
 ### 9.3 Stream lifetime
 
@@ -1004,10 +1107,12 @@ interval**, regardless of what happens to the stream.
 ### 9.4 Logging
 
 All plugin log lines are `console.warn`/`console.error` tagged
-`[llama-sync]`; in a directly started `opencode serve --print-logs` they
-appear in the service log as raw, untimestamped stdout lines interleaved
-with the structured lines (grep `\[llama-sync\]`). A healthy run is
-completely silent: hash-equal refreshes publish nothing, a live stream
+`[llama-sync]`; per-provider lines carry the provider id after the tag
+(`[llama-sync] gpuz: …`), and the plugin-level line (an empty options
+map) carries no id. In a directly started `opencode serve --print-logs`
+they appear in the service log as raw, untimestamped stdout lines
+interleaved with the structured lines (grep `\[llama-sync\]`). A healthy
+run is completely silent: hash-equal refreshes publish nothing, a live stream
 emits nothing, and the safety-net poll logs nothing. Failure text is
 bounded by construction — HTTP status plus `error.message` only
 (§3.2) — so a server response can never dump a payload (or a template)
