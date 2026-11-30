@@ -5,6 +5,7 @@ import { canonicalHash, sha256Hex, stableStringify, type HashableModel } from ".
 function m(over: Partial<HashableModel> = {}): HashableModel {
   return {
     id: "model-a",
+    name: "Model A",
     limit: { context: 160000, output: 32768 },
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     variants: [],
@@ -42,7 +43,7 @@ describe("stableStringify", () => {
 });
 
 describe("canonicalHash", () => {
-  const base = [m(), m({ id: "model-b", limit: { context: 4096, output: 8192 } })];
+  const base = [m(), m({ id: "model-b", name: "Model B", limit: { context: 4096, output: 8192 } })];
 
   it("is stable for identical input (incl. key and model order)", () => {
     const h1 = canonicalHash(base);
@@ -54,13 +55,22 @@ describe("canonicalHash", () => {
     // object key order within a model must not matter
     const reordered = [
       { ...m(), limit: { output: 32768, context: 160000 }, capabilities: { input: ["text"], tools: true, output: ["text"] } },
-      m({ id: "model-b", limit: { output: 8192, context: 4096 } }),
+      m({ id: "model-b", name: "Model B", limit: { output: 8192, context: 4096 } }),
     ];
     expect(canonicalHash(reordered)).toBe(h1);
   });
 
   it("changes when context size changes", () => {
     expect(canonicalHash([m({ limit: { context: 8192, output: 32768 } })])).not.toBe(canonicalHash(base.slice(0, 1)));
+  });
+
+  it("changes when only the display name changes", () => {
+    // a prettify-rule update across a plugin version, or a per-model name
+    // override in the options, moves only `name` — on a static service
+    // nothing else flips the hash, so name must be in the projection
+    expect(canonicalHash([m({ name: "Model A v2" })])).not.toBe(canonicalHash(base.slice(0, 1)));
+    // an unchanged name stays hash-equal (no churn)
+    expect(canonicalHash([m()])).toBe(canonicalHash([m({ name: "Model A" })]));
   });
 
   it("changes on variant add / remove", () => {
@@ -93,13 +103,12 @@ describe("canonicalHash", () => {
     ).toBe(canonicalHash([m({ capabilities: { tools: true, input: ["image", "text"], output: ["text"] } })]));
   });
 
-  it("is insensitive to fields outside the projection (name/time/cost/settings cannot leak)", () => {
+  it("is insensitive to fields outside the projection (time/cost/status/settings cannot leak)", () => {
     const a = canonicalHash([m()]);
     const withExtraneous = [
       {
         ...m(),
-        // none of these are part of Model.Info's hashed projection
-        name: "totally different",
+        // none of these are part of the hashed projection
         time: { released: 9999999999 },
         cost: [{ tier: null, input: 0, output: 0, cache: { read: 0, write: 0 } }],
         status: "deprecated",

@@ -35,11 +35,16 @@ export function stableStringify(value: unknown): string {
 /**
  * Structural view of a mapped model that the change-detection hash reads.
  * Deliberately smaller than Model.Info: the hash must track inventory state
- * (which models exist, with which limits/capabilities/variants/enabled) and
- * nothing else.
+ * (which models exist under which display name, with which
+ * limits/capabilities/variants/enabled) and nothing else. `name` is part of
+ * that state even though the mapping derives it from `id`: a change to the
+ * derivation itself — updated prettify rules across a plugin version, or a
+ * per-model name override in the options — moves only the names, and on a
+ * static service nothing else would flip the hash.
  */
 export interface HashableModel {
   id: string;
+  name: string;
   limit: { context: number; input?: number; output: number };
   capabilities: { tools: boolean; input: readonly string[]; output: readonly string[] };
   variants: ReadonlyArray<{
@@ -53,13 +58,15 @@ export interface HashableModel {
 
 /**
  * Per-model projection hashed by canonicalHash:
- * [id, limit, capabilities, variants, enabled] — the jinja template is gone
- * by construction (dropped at the props parse boundary) and `at`-style
- * timestamps never reach a mapped model, so neither can enter the hash.
+ * [id, name, limit, capabilities, variants, enabled] — the jinja template
+ * is gone by construction (dropped at the props parse boundary) and
+ * `at`-style timestamps never reach a mapped model, so neither can enter
+ * the hash.
  */
 function projection(m: HashableModel): unknown {
   return {
     id: m.id,
+    name: m.name,
     limit: {
       context: m.limit.context,
       input: m.limit.input ?? null,

@@ -679,10 +679,11 @@ runs.
    fresh from cached (deliberate: option changes re-apply to cached
    values on the next poll).
 6. **Hash.** `canonicalHash` over the per-model projection
-   `[id, limit, capabilities, variants, enabled]`, array sorted by `id`,
-   stable JSON stringify. The jinja template is gone by construction
-   (dropped at the parse boundary, §3.2), so it can never enter the hash;
-   cache `at`-timestamps are not part of the projection either.
+   `[id, name, limit, capabilities, variants, enabled]` (array sorted by
+   `id`), stable JSON stringify. The jinja template is gone by
+   construction (dropped at the parse boundary, §3.2), so it can never
+   enter the hash; cache `at`-timestamps are not part of the projection
+   either.
 7. **Change check.** If `hash === lastHash` → no-op: no registry rebuild,
    no storage write. The response's `created` timestamp and arg strings
    must not cause churn.
@@ -1021,12 +1022,17 @@ cache contains only scalars: numbers, booleans, and the bounded
 effort-level name set — never the template (§3.2).
 
 **Canonical hash.** Change detection is `sha256(stableStringify(sorted
-per-model projections))` over `[id, limit, capabilities, variants,
-enabled]` — the structural state of the inventory and nothing else.
-Entries sort by `id`, variant arrays sort by variant `id`, modality
-arrays sort, and object keys stringify sorted, so the hash is stable
-across order jitter; it is sensitive to exactly the changes a user can
-see (a model added/removed, a limit or capability moved, a variant
+per-model projections))` over `[id, name, limit, capabilities,
+variants, enabled]` — the structural state of the inventory and
+nothing else. `name` is in the projection even though the mapping
+derives it from `id` (§6.1): when the derivation itself changes — a
+prettify-rule update across a plugin version, or a per-model name
+override added to the options — only the names move, and on a static
+service nothing else would flip the hash. Entries sort by `id`,
+variant arrays sort by variant `id`, modality arrays sort, and object
+keys stringify sorted, so the hash is stable across order jitter; it
+is sensitive to exactly the changes a user can see (a model
+added/removed, a name changed, a limit or capability moved, a variant
 added/removed, an enabled flip). The jinja template is dropped at the
 parse boundary (§3.2), so it cannot enter the hash; cache `at`
 timestamps are not part of the projection, so they cannot cause churn.
