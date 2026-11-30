@@ -42,15 +42,102 @@ export interface DeriveContext {
 }
 
 /**
- * The endpoint exposes no display name: prettify the id (spaces, title
- * case). Dots are kept — in model ids they mark version decimals ("3.8",
- * "1.5b", "v0.2"), never word breaks; `-`, `_`, and whitespace break.
+ * Word joiner used to keep an underscore-joined quant tag whole across
+ * the word split; restored to `_` when the tag is displayed.
+ */
+const QUANT_JOIN = "\u0000";
+
+/**
+ * A quant tag with underscore suffixes (q4_k_m, iq3_xs, mxfp4_moe) at a
+ * word boundary — start of id or a non-alphanumeric such as `-`, `_`,
+ * `.`, or whitespace. Its underscores are joiners inside the tag, not
+ * word breaks, so they are protected from the split in prettify.
+ */
+const QUANT_TAG_RE = /(^|[^a-z0-9])(?:(?:i|t|a)q|(?:mx|b|ud)?[qi]|(?:mx|b|ud)?fp?)\d{1,2}(?:_[a-z0-9]{1,3})+/gi;
+
+/** A whole word that is a quant or precision tag: q4, q4m, q5xl, f16, fp8, bf16, iq3_xs, tq1_0. */
+const QUANT_TOKEN_RE = /^(?:(?:i|t|a)q|(?:mx|b|ud)?[qi]|(?:mx|b|ud)?fp?)\d{1,2}(?:[a-z]{1,2}|(?:_[a-z0-9]{1,3})+)?$/i;
+
+/** A parameter count: 27b, 405b, 1.5b, 1m; an a prefix marks active MoE parameters (a3b). */
+const PARAM_COUNT_RE = /^[aA]?\d+(\.\d+)?[mMbBtT]$/;
+
+/**
+ * Canonical stylization for the generic component words in model ids
+ * whose display form differs from plain title case — so a word that
+ * title-cases to its canonical form (base, chat, instruct) needs no
+ * entry. The table covers format/precision abbreviations and the
+ * speculative-decoding method names. Keys are lowercase, values the
+ * display form; a word followed by a digit run keeps the run
+ * (dflash2 → DFlash2, eagle3 → EAGLE3). Model-family and organization
+ * names are deliberately not in this table — owner-defined and
+ * open-ended — and fall to title case.
+ */
+const WORD_STYLES: Record<string, string> = {
+  awq: "AWQ", // activation-aware weight quantization
+  cpt: "CPT", // continued pre-training
+  dflash: "DFlash", // block-diffusion draft model (speculative decoding)
+  dpo: "DPO", // direct preference optimization
+  dspark: "DSpark", // DFlash draft + Markov/confidence heads
+  eagle: "EAGLE", // hidden-state autoregressive draft model
+  gguf: "GGUF", // llama.cpp's GGUF container format
+  gptq: "GPTQ", // post-training weight quantization
+  int: "INT", // integer weight precision (int4/int8)
+  it: "IT", // instruction-tuned
+  lilicorr: "LiLiCorr", // DFlash draft + candidate scorer
+  lora: "LoRA", // low-rank adapter
+  mlx: "MLX", // Apple's MLX container format
+  moe: "MoE", // mixture of experts
+  mtp: "MTP", // multi-token prediction head
+  nf: "NF", // NormalFloat precision (nf4)
+  nvfp: "NVFP", // NVIDIA FP4 precision (nvfp4)
+  rlhf: "RLHF", // reinforcement learning from human feedback
+  sft: "SFT", // supervised fine-tuning
+  vl: "VL", // vision-language
+};
+
+function styleToken(token: string): string {
+  // A protected quant tag: restore the underscores, render all-caps.
+  if (token.includes(QUANT_JOIN)) {
+    return token.replaceAll(QUANT_JOIN, "_").toUpperCase();
+  }
+  // Parameter counts: uppercase the unit letter (and the a prefix).
+  if (PARAM_COUNT_RE.test(token)) {
+    return token.charAt(0).toUpperCase() + token.slice(1, -1) + token.charAt(token.length - 1).toUpperCase();
+  }
+  // Quant/precision tags render in their canonical all-caps form.
+  if (QUANT_TOKEN_RE.test(token)) {
+    return token.toUpperCase();
+  }
+  // Known component words take their canonical stylization.
+  const lower = token.toLowerCase();
+  const styled = WORD_STYLES[lower];
+  if (styled !== undefined) return styled;
+  const worded = /^([a-z]+)(\d+)$/.exec(lower);
+  if (worded !== null) {
+    const wordStyle = WORD_STYLES[worded[1]!];
+    if (wordStyle !== undefined) return wordStyle + worded[2]!;
+  }
+  // Fallback: title case.
+  return token.charAt(0).toUpperCase() + token.slice(1);
+}
+
+/**
+ * The endpoint exposes no display name: prettify the id. Words are the
+ * runs between `-`, `_`, and whitespace; dots are kept — in model ids
+ * they mark version decimals ("3.8", "1.5b", "v0.2"), never word
+ * breaks. Within a word: parameter counts get an uppercase unit letter
+ * (27b → 27B, 1.5b → 1.5B, a3b → A3B); quant/precision tags render
+ * whole and all-caps (q4_k_m → Q4_K_M, q5xl → Q5XL); words whose
+ * canonical form is not plain title case take their canonical
+ * stylization (dflash2 → DFlash2, dspark → DSpark, eagle3 → EAGLE3,
+ * gguf → GGUF, it → IT); everything else title-cases.
  */
 export function prettify(id: string): string {
   return id
+    .replace(QUANT_TAG_RE, (whole, boundary: string) => boundary + whole.slice(boundary.length).replaceAll("_", QUANT_JOIN))
     .split(/[-_\s]+/)
     .filter(Boolean)
-    .map((t) => t.charAt(0).toUpperCase() + t.slice(1))
+    .map(styleToken)
     .join(" ");
 }
 

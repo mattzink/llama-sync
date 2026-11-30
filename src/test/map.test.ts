@@ -549,10 +549,80 @@ describe("cached vs fresh props: mapping is source-agnostic", () => {
 
 describe("prettify", () => {
   it("spaces + title case on - _ and whitespace runs; dots stay (version decimals)", () => {
-    expect(prettify("qwen-3.8-27b")).toBe("Qwen 3.8 27b");
-    expect(prettify("mistral-7b-instruct-v0.2")).toBe("Mistral 7b Instruct V0.2");
-    expect(prettify("qwen3.8-27b-q5xl-dflash2")).toBe("Qwen3.8 27b Q5xl Dflash2");
     expect(prettify("a__b---d")).toBe("A B D");
     expect(prettify("  spaced   out  ")).toBe("Spaced Out");
+    expect(prettify("qwen3.8-27b")).toBe("Qwen3.8 27B");
+    expect(prettify("mistral-7b-instruct-v0.2")).toBe("Mistral 7B Instruct V0.2");
+  });
+
+  it("parameter counts: unit letter capitalized (a prefix too — active MoE params)", () => {
+    expect(prettify("qwen-3.8-27b")).toBe("Qwen 3.8 27B");
+    expect(prettify("llama-405b")).toBe("Llama 405B");
+    expect(prettify("phi-1.5b")).toBe("Phi 1.5B");
+    expect(prettify("gemma-1m")).toBe("Gemma 1M");
+    expect(prettify("qwen3-30b-a3b")).toBe("Qwen3 30B A3B");
+    // digits with no unit letter are not parameter counts
+    expect(prettify("qwen3.8")).toBe("Qwen3.8");
+    expect(prettify("v0.2")).toBe("V0.2");
+  });
+
+  it("quant tags: underscore joins stay whole, tag renders all-caps", () => {
+    expect(prettify("qwen3-27b-q5_k_m")).toBe("Qwen3 27B Q5_K_M");
+    expect(prettify("qwen3-27b-iq3_xs")).toBe("Qwen3 27B IQ3_XS");
+    expect(prettify("model-bf16")).toBe("Model BF16");
+    expect(prettify("model-tq1_0")).toBe("Model TQ1_0");
+    expect(prettify("model-mxfp4_moe")).toBe("Model MXFP4_MOE");
+    // a dash is a word break: the UD prefix splits, the tag stays whole
+    expect(prettify("model-ud-q4_k_xl")).toBe("Model Ud Q4_K_XL");
+    // shorthands without underscores
+    expect(prettify("qwen3.8-27b-q5xl")).toBe("Qwen3.8 27B Q5XL");
+    expect(prettify("qwen3.8-27b-q4m")).toBe("Qwen3.8 27B Q4M");
+    expect(prettify("model-q4")).toBe("Model Q4");
+    // a tag after a dot stays inside the word (dots are never word breaks —
+    // the HF cache filename shape name.Q4_K_M keeps the tag whole anyway)
+    expect(prettify("model-v0.2.q4_k_m")).toBe("Model V0.2.Q4_K_M");
+  });
+
+  it("words whose canonical form is not plain title case take their canonical stylization", () => {
+    expect(prettify("qwen3.8-27b-q5xl-dflash2")).toBe("Qwen3.8 27B Q5XL DFlash2");
+    expect(prettify("gemma-2b-it")).toBe("Gemma 2B IT");
+    expect(prettify("qwen3-vl-8b")).toBe("Qwen3 VL 8B");
+    expect(prettify("qwen3-8b-moe")).toBe("Qwen3 8B MoE");
+    expect(prettify("qwen3-8b-fp8")).toBe("Qwen3 8B FP8");
+    expect(prettify("model-int4-awq")).toBe("Model INT4 AWQ");
+    expect(prettify("model-nvfp4")).toBe("Model NVFP4");
+    expect(prettify("model-lora-dpo")).toBe("Model LoRA DPO");
+    // speculative-decoding method names (llama.cpp --spec-type family)
+    expect(prettify("qwen3-4b-dspark")).toBe("Qwen3 4B DSpark");
+    expect(prettify("qwen3-4b-eagle3")).toBe("Qwen3 4B EAGLE3");
+    expect(prettify("model-mtp")).toBe("Model MTP");
+    expect(prettify("model-lilicorr")).toBe("Model LiLiCorr");
+    // a digit run after a known word keeps its stylization
+    expect(prettify("dflash2")).toBe("DFlash2");
+  });
+
+  it("words whose canonical form is plain title case need no table entry", () => {
+    expect(prettify("qwen3-30b-a3b-instruct-gguf")).toBe("Qwen3 30B A3B Instruct GGUF");
+    expect(prettify("qwen3-vl-8b-thinking")).toBe("Qwen3 VL 8B Thinking");
+    expect(prettify("gemma-2b-base")).toBe("Gemma 2B Base");
+    expect(prettify("qwen3-8b-chat")).toBe("Qwen3 8B Chat");
+    // model-family and organization names are not in the table: title case
+    expect(prettify("unsloth-qwen3-8b")).toBe("Unsloth Qwen3 8B");
+  });
+
+  it("already-styled input is stable (prettify is idempotent)", () => {
+    const ids = [
+      "qwen3.8-27b-q5xl-dflash2",
+      "qwen3-30b-a3b-instruct-gguf",
+      "qwen3-27b-q5_k_m",
+      "gemma-2b-it",
+      "phi-1.5b",
+      "qwen3-4b-dspark",
+      "qwen3-4b-eagle3",
+      "model-lilicorr",
+    ];
+    for (const id of ids) {
+      expect(prettify(prettify(id))).toBe(prettify(id));
+    }
   });
 });
