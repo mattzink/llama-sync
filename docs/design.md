@@ -189,6 +189,9 @@ everything else.
   (`"props-cache:<providerID>"`).
 - `ctx.options` — plugin options from the object-form `plugins` entry: a
   provider id → options map (§7.2).
+- `ctx.location` — the Location the runtime was instantiated for (one
+  runtime per live Location, §9.2); the plugin reads `directory` for
+  the load log line (§9.4).
 - Model construction: `{ ...Model.Info.default(providerID,
   Model.ID.make(id)), … }` with the `Provider.ID` / `Model.ID` branded
   constructors; aliasing uses OpenCode's native mechanism — `id` is the
@@ -484,11 +487,17 @@ Source-verified against b11277 (router `server_models` manager,
   `--sse-ping-interval` flag (default 30 s) applies only to
   chat/completions response streaming, not to this endpoint. A clean
   close (process exit) is observable from the client; a silent network
-  drop is not. The Bun client stack running the plugin also closes the
-  idle SSE connection after ~300 s even though the router keeps its end
-  open — the plugin handles that exactly as it handles any close
-  (§9.3): one warning, backoff reconnect, catch-up refresh, poll as
-  backstop.
+  drop is not. The Bun client stack embedded in the opencode binary
+  (Bun 1.4.4 in opencode 2.4.2) closes the idle SSE connection on a
+  steady cadence of roughly six minutes in live operation even though
+  the router keeps its end open — events on the stream reset the idle
+  clock, so a stream that is seeing events is not closed. The cadence
+  multiplies per runtime: opencode instantiates one plugin runtime per
+  live Location (§9.2), so a service with several live Locations shows
+  the close-and-reconnect cycle once per Location, arriving together
+  because the streams all opened at activation. The plugin handles each
+  close exactly as it handles any other (§9.3): one warning, backoff
+  reconnect, catch-up refresh, poll as backstop.
 - **Auth:** the API-key middleware applies to every route except a small
   public set (`/health`, `/v1/health`, the frontend assets — metrics is
   not public); `/models/sse` is not in it. A router run with
@@ -1067,6 +1076,24 @@ Recovery otherwise comes within ~1 s via the SSE-retry catch-up refresh
 the models are seeded from storage at t = 0 regardless — the pre-seed is
 what makes a restart show the inventory immediately.
 
+Activation is per Location, not per process: the supervisor instantiates
+the plugin once for every live Location the service has opened (one per
+working directory; `ctx.location.directory`), and each instantiation is
+a full runtime — its own seed load, first refresh, SSE connection
+(§3.3), and safety-net poll. Every per-runtime behavior therefore
+multiplies by the number of live Locations: N streams to the same
+service, each on its own idle-close cadence (§3.3), N poll loops
+issuing N × the `GET /models` traffic, and one log line per runtime per
+event. opencode assigns no per-instance identifier: a plugin's registry
+identity is its `id` (the `Plugin.define` string, shared by every
+runtime) plus a `revision` that versions it across activations (a
+content hash for config entries, a constant for host-contributed
+plugins), and the Location is the only thing that distinguishes two
+live instances of the same plugin — the registry's list API is scoped
+per Location to begin with. The load log line (§9.4) carries the
+Location directory, which is what makes the multiplicity countable in
+the log.
+
 The supervisor loads plugins in the background, and the server answers
 provider/model endpoints without waiting for activation: right after
 startup those endpoints respond with whatever has loaded, so the
@@ -1106,17 +1133,25 @@ interval**, regardless of what happens to the stream.
 
 ### 9.4 Logging
 
-All plugin log lines are `console.warn`/`console.error` tagged
-`[llama-sync]`; per-provider lines carry the provider id after the tag
-(`[llama-sync] gpuz: …`), and the plugin-level line (an empty options
-map) carries no id. In a directly started `opencode serve --print-logs`
-they appear in the service log as raw, untimestamped stdout lines
-interleaved with the structured lines (grep `\[llama-sync\]`). A healthy
-run is completely silent: hash-equal refreshes publish nothing, a live stream
-emits nothing, and the safety-net poll logs nothing. Failure text is
-bounded by construction — HTTP status plus `error.message` only
-(§3.2) — so a server response can never dump a payload (or a template)
-into the log.
+All plugin log lines are `console.log`/`console.warn`/`console.error`
+tagged `[llama-sync]`; per-provider lines carry the provider id after the tag
+(`[llama-sync] gpuz: …`), and plugin-level lines (the load line, the
+empty-options-map error) carry no id. In a directly started
+`opencode serve --print-logs` they appear in the service log as raw,
+untimestamped stdout lines interleaved with the structured lines (grep
+`\[llama-sync\]`).
+
+The routine lines are lifecycle markers, one per runtime per
+occurrence: `loaded at <location>: N cached model entries` at each
+activation (N = the stored inventory seeded into the transform, §9.2),
+`SSE connected` after every successful open (first open and each
+reconnect), the one `SSE stream closed; reconnecting` warning per close
+cycle (§9.3), and `published N model(s)` on each republish. Between
+them a healthy run is silent: hash-equal refreshes publish nothing, a
+live stream emits nothing, and the safety-net poll logs nothing.
+Failure text is bounded by construction — HTTP status plus
+`error.message` only (§3.2) — so a server response can never dump a
+payload (or a template) into the log.
 
 ## 10. References
 

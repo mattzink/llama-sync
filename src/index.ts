@@ -366,6 +366,7 @@ function createProviderRuntime(
         return;
       }
       sseAttempts = 0;
+      log("SSE stream connected");
       // (re)connect is a change signal: one catch-up refresh
       scheduler.request();
       const parser = createFrameParser();
@@ -412,6 +413,7 @@ export default Plugin.define({
   id: "llama-sync",
   async setup(ctx) {
     const error = (msg: string) => console.error(`${TAG} ${msg}`);
+    const log = (msg: string) => console.log(`${TAG} ${msg}`);
 
     // --- options -----------------------------------------------------------
     let fileText: string | null;
@@ -439,6 +441,12 @@ export default Plugin.define({
       const seed = await loadStored(ctx, id, (msg) => console.warn(`${TAG} ${id}: ${msg}`));
       runtimes.push(createProviderRuntime(ctx, id, { ...providerOpts, providerID: id }, seed));
     }
+    // One line per runtime (opencode instantiates the plugin once per
+    // live location): the location identifies which runtime logged it,
+    // and the count is the stored inventory that seeds the transform
+    // before the first refresh runs.
+    const seeded = runtimes.reduce((n, rt) => n + rt.source.models.length, 0);
+    log(`loaded at ${ctx.location.directory}: ${seeded} cached model entr${seeded === 1 ? "y" : "ies"}`);
 
     // transform registration MUST precede the first refresh: the editor
     // closure reads each source.models, and a mid-refresh publish must

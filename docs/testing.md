@@ -150,8 +150,10 @@ Verification observes **side effects**, not log lines: the model
 listing via the service API, the provisioned provider record
 (`/api/provider`), `ss` sockets to the router, the plugin storage rows
 (`inventory:<id>`, `props-cache:<id>`), and the mock router's request
-log. A healthy plugin run is completely silent (design.md §9.4), so
-log absence is the healthy signal.
+log. The log carries routine lifecycle markers (design.md §9.4) — the
+load line at activation, the SSE close/reconnect pair per idle cycle,
+the publish line on each republish — so the signal in it is an
+unexpected warn or error line, not the absence of lines.
 
 ### 3.2 Deterministic SSE via the built-in mock router
 
