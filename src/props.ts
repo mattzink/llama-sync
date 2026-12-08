@@ -70,6 +70,13 @@ export interface ModelProps {
 export interface PropsCacheEntry {
   at: number;
   props: ModelProps;
+  /**
+   * The `--ctx-size` parsed from the entry's `status.args` when the props
+   * were fetched (null when absent). Recorded so the cache can tell a
+   * preset repoint (the arg changed) from a runtime value that merely
+   * differs from the arg.
+   */
+  ctxSize: number | null;
 }
 
 export type PropsCache = Record<string, PropsCacheEntry>;
@@ -163,9 +170,14 @@ export function propsEqual(a: ModelProps, b: ModelProps): boolean {
 
 /**
  * Evict entries whose id is absent from this poll's /models list, and drop
- * entries whose cached n_ctx no longer matches the model's `--ctx-size` arg
- * (the preset was repointed). The guard is inert when `status.args` is
- * absent (plain servers: a model swap changes the id and eviction handles it).
+ * entries whose recorded `--ctx-size` (the arg at fetch time) no longer
+ * equals the current one — a repointed preset. The comparison is arg-vs-arg
+ * on purpose: the runtime `n_ctx` legitimately differs from the arg without
+ * any repoint (the server pads the context up to a multiple of 256, and
+ * `--parallel > 1` splits it per slot), so comparing `n_ctx` to the arg
+ * would evict healthy entries every poll. The guard is inert when the arg
+ * is absent on both sides (plain servers: a model swap changes the id and
+ * eviction handles it).
  *
  * `ctxSizes` maps every live id to its parsed `--ctx-size` (null when absent).
  */
@@ -180,8 +192,7 @@ export function evictAndValidate(
       dirty = true;
       continue;
     }
-    const ctxSize = ctxSizes.get(id) ?? null;
-    if (ctxSize !== null && entry.props.n_ctx !== null && entry.props.n_ctx !== ctxSize) {
+    if ((entry.ctxSize ?? null) !== (ctxSizes.get(id) ?? null)) {
       dirty = true;
       continue;
     }

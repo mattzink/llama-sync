@@ -421,8 +421,9 @@ model/agent fails trying to resolve it. The rules:
 **Useful derived data per entry:**
 
 - `default_generation_settings.n_ctx` → `limit.context` (authoritative
-  while loaded; cross-checked against `--ctx-size` in `status.args` — on
-  mismatch the plugin warns and props win, [§6.1](#61-the-derivation-table));
+  while loaded; it wins over `--ctx-size` in `status.args` even when the
+  two differ — the runtime legitimately diverges through context padding
+  and per-slot splits, [§6.1](#61-the-derivation-table));
 - `chat_template_caps.supports_tools` → `capabilities.tools`;
 - `chat_template_caps.supports_reasoning_effort` +
   `reasoning_effort_levels` (b11944 and later) → effort variants (§6.2);
@@ -551,10 +552,10 @@ The matrix (source-verified on b11277):
    (loaded or sleeping), so a transient props failure degrades to the
    validated props cache, else `defaults`.
 3. **`--ctx-size` guard** (§5 step 4): `status.args` is router-only; the
-   cache-invalidation guard is inert when args are absent. A plain-server
-   model swap changes the `/models` `id` (the model name), which the
-   deregistration-eviction rule already handles: old id gone → cache
-   entry dropped; new id → no cache entry.
+   cache-invalidation guard is inert when args are absent on both sides.
+   A plain-server model swap changes the `/models` `id` (the model name),
+   which the deregistration-eviction rule already handles: old id gone →
+   cache entry dropped; new id → no cache entry.
 4. **`time.released`**: `created` is list-build time in *both* modes — a
    display-only proxy (the server exposes no release-date data). `created`
    is Unix **seconds**; `Model.Info.time.released` is **milliseconds** —
@@ -657,19 +658,29 @@ runs.
    empty on older builds or when the capability is off (§6.2).
 4. **Props cache** (option `propsCache`, default on). The persisted
    cache (`"props-cache"` in `ctx.storage`, shape
-   `{ <model-id>: { at, props } }` where `props` is the whitelisted
-   projection) is merged with the fresh results:
-   - **Write:** for each *fresh* id, update the entry only when the
-     projection content changed (compared ignoring `at`) — timestamps
-     never cause storage churn.
+   `{ <model-id>: { at, props, ctxSize } }` where `props` is the
+   whitelisted projection and `ctxSize` is the `--ctx-size` parsed from
+   the entry's args at fetch time, null when absent) is merged with the
+   fresh results:
+   - **Write:** for each *fresh* id, update the entry when the projection
+     content changed (compared ignoring `at`) or the recorded `ctxSize`
+     differs from the current one — timestamps never cause storage churn,
+     and an entry persisted before the `ctxSize` field existed picks the
+     field up within one poll.
    - **Evict:** drop every entry whose id is absent from this poll's
      `/models` list (a deregistered preset leaves no residue).
-   - **Invalidate:** drop an entry whose cached `n_ctx` disagrees with
-     the model's current `--ctx-size` arg (the preset was repointed;
-     treat as absent for this poll). Router-only input — the guard is
-     **inert when `status.args` is absent** (plain servers, §3.4; there a
-     model swap changes the id and eviction handles it). The guard is
-     cheap and re-cached on the next load.
+   - **Invalidate:** drop an entry whose recorded `ctxSize` differs from
+     the model's current parsed `--ctx-size` (the preset was repointed;
+     treat as absent for this poll). The comparison is **arg-vs-arg,
+     never `n_ctx`-vs-arg**: the runtime value legitimately differs from
+     the arg without any repoint — the server pads the context up to a
+     multiple of 256 (a 500000 arg arrives as `n_ctx` 500224), and
+     `--parallel > 1` splits it per slot — so comparing the two would
+     evict healthy entries on every poll and churn storage. Router-only
+     input — the guard is **inert when `status.args` is absent** on both
+     sides (plain servers, §3.4; there a model swap changes the id and
+     eviction handles it). The guard is cheap and re-cached on the next
+     load.
    - Persist to `ctx.storage` only when dirty. The pure merge/evict/
      validate helpers live in `props.ts` (unit-tested); the `ctx.storage`
      plumbing is in `index.ts`.
@@ -750,7 +761,7 @@ Every `Model.Info` property is either derived or explicitly left unset:
 | `cost` *(required)* | `[]` — local service, no cost model |
 | `status` | `"active"` — the plugin never reports other states (unloaded is expressed via `enabled`, §6.4) |
 | `enabled` | §6.4 (unloaded-model policy: `includeUnloaded` / `disableUnloaded`) |
-| `limit.context` *(required)* | `o.limit.context` ?? `p.n_ctx` (if props) ?? `--ctx-size` parsed from `e.status.args` *(router-only link; skipped when absent — §3.4)* ?? `e.meta?.n_ctx` *(plain entries always; router entries only while the child runs — reached when props are absent, where it beats the default)* ?? `defaults.limit.context` (160000). If both `p.n_ctx` and `--ctx-size` exist and disagree → warn, props wins (runtime truth) — only *fresh* props can reach this; the §5 step 4 guard already drops cached entries whose `n_ctx` no longer matches the args |
+| `limit.context` *(required)* | `o.limit.context` ?? `p.n_ctx` (if props) ?? `--ctx-size` parsed from `e.status.args` *(router-only link; skipped when absent — §3.4)* ?? `e.meta?.n_ctx` *(plain entries always; router entries only while the child runs — reached when props are absent, where it beats the default)* ?? `defaults.limit.context` (160000). If both exist and disagree, props win outright — the server may pad the context up to a multiple of 256 or split it per slot under `--parallel`, so a divergence is expected, deterministic, and not actionable; **no warning is logged** for it (cached entries with a padded or per-slot `n_ctx` reach this link too — the §5 step 4 guard compares args to args and keeps such entries) |
 | `limit.output` *(required)* | `o.limit.output` ?? `defaults.limit.output` (32768) — props `max_tokens`/`n_predict` are −1 (unlimited) and unusable |
 | `capabilities.tools` | `o.capabilities?.tools` ?? `p.caps.supports_tools` (if props) ?? `defaults.capabilities.tools` (true) |
 | `capabilities.input` | `p.modalities` mapped (always `text`; `vision`→`image`, `video`→`video`, `audio`→`audio`) ?? `e.architecture.input_modalities` (validated subset of known media types) ?? `defaults.capabilities.input` (["text"]) |

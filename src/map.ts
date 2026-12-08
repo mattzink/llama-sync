@@ -240,31 +240,31 @@ export interface AliasInfo {
 /**
  * Map one endpoint entry (or an alias re-emission of the target entry).
  * Returns null when the entry is hidden (unloaded + includeUnloaded: false).
+ * Pure derivation — it never logs; warnings belong to the caller
+ * (buildInventory, which owns the alias-level diagnostics).
  */
 export function deriveModel(
   e: ModelEntry,
   p: ModelProps | null,
   options: Options,
   override: ModelOverride | undefined,
-  ctx: DeriveContext,
   alias?: AliasInfo,
 ): Model.Info | null {
   const d = options.defaults;
   if (!alias && isUnloadedStatus(e) && !options.includeUnloaded) return null;
 
   // limit.context: override ▸ props n_ctx ▸ --ctx-size (router-only) ▸
-  // meta.n_ctx ▸ defaults; fresh props vs args disagreement warns, props wins.
+  // meta.n_ctx ▸ defaults. Props win outright: the runtime value
+  // legitimately differs from the arg (the server pads the context up to
+  // a multiple of 256, --parallel > 1 splits it per slot), the precedence
+  // is deterministic, and nothing about the difference is actionable —
+  // no warning is logged for it.
   let context: number;
   const argsCtx = e.status ? ctxSizeFromArgs(e.status.args) : null;
   if (override?.limit?.context !== undefined) {
     context = override.limit.context;
   } else if (p !== null && p.n_ctx !== null) {
     context = p.n_ctx;
-    if (argsCtx !== null && argsCtx !== context) {
-      ctx.warn(
-        `"${e.id}": props n_ctx ${context} disagrees with --ctx-size ${argsCtx}; using props (runtime truth)`,
-      );
-    }
   } else if (argsCtx !== null) {
     context = argsCtx;
   } else if (e.meta?.n_ctx !== undefined) {
@@ -367,7 +367,7 @@ export function buildInventory(
   const models: Model.Info[] = [];
   const mapped = new Map<string, { entry: ModelEntry; info: Model.Info }>();
   for (const e of entries) {
-    const info = deriveModel(e, props.get(e.id) ?? null, options, options.overrides[e.id], ctx);
+    const info = deriveModel(e, props.get(e.id) ?? null, options, options.overrides[e.id]);
     if (info) {
       models.push(info);
       mapped.set(e.id, { entry: e, info });
@@ -385,7 +385,7 @@ export function buildInventory(
       continue;
     }
     const ovr = typeof spec === "string" ? undefined : spec;
-    const info = deriveModel(target.entry, props.get(targetId) ?? null, options, ovr, ctx, {
+    const info = deriveModel(target.entry, props.get(targetId) ?? null, options, ovr, {
       catalogId: aliasKey,
       inheritedEnabled: target.info.enabled,
     });

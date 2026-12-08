@@ -136,6 +136,9 @@ async function loadPropsCache(
           out[id] = {
             at: typeof raw["at"] === "number" ? raw["at"] : 0,
             props: raw["props"] as unknown as ModelProps,
+            // entries persisted before this field existed load as null and
+            // are rewritten with the current arg on the next fresh fetch
+            ctxSize: typeof raw["ctxSize"] === "number" ? raw["ctxSize"] : null,
           };
         }
       }
@@ -277,17 +280,20 @@ function createProviderRuntime(
       });
 
       // 3. props cache: write fresh, then evict/validate
+      const ctxSizes = new Map<string, number | null>();
+      for (const e of entries) ctxSizes.set(e.id, e.status ? ctxSizeFromArgs(e.status.args) : null);
       let dirty = false;
       const now = Date.now();
       for (const [id2, props] of freshProps) {
         const old = persisted[id2];
-        if (!old || !propsEqual(old.props, props)) {
-          persisted[id2] = { at: now, props };
+        const ctxSize = ctxSizes.get(id2) ?? null;
+        // rewrite on a content change or a recorded-arg change, so an entry
+        // predating the ctxSize field picks it up within one poll
+        if (!old || !propsEqual(old.props, props) || (old.ctxSize ?? null) !== ctxSize) {
+          persisted[id2] = { at: now, props, ctxSize };
           dirty = true;
         }
       }
-      const ctxSizes = new Map<string, number | null>();
-      for (const e of entries) ctxSizes.set(e.id, e.status ? ctxSizeFromArgs(e.status.args) : null);
       const validated = evictAndValidate(persisted, ctxSizes);
       if (validated.dirty) dirty = true;
       const cache = validated.cache;

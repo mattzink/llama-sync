@@ -101,34 +101,32 @@ describe("full inventory: all 4 live entries map to valid Model.Info", () => {
 describe("limit.context precedence (override ▸ props ▸ --ctx-size ▸ meta ▸ default)", () => {
   it("override wins over everything", () => {
     const o = opts({ overrides: { m: { limit: { context: 777 } } } });
-    const info = deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"], dctx());
+    const info = deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"]);
     expect(info!.limit.context).toBe(777);
   });
 
   it("props n_ctx wins over --ctx-size (match or not)", () => {
-    const info = deriveModel(loadedEntry(), qwenProps(), opts(), undefined, dctx());
+    const info = deriveModel(loadedEntry(), qwenProps(), opts(), undefined);
     expect(info!.limit.context).toBe(160000);
   });
 
-  it("props-vs-args mismatch → warn, props wins (fresh props only)", () => {
-    const ctx = dctx();
-    const info = deriveModel(loadedEntry("8192"), qwenProps(), opts(), undefined, ctx);
+  it("props-vs-args mismatch → props win (benign and deterministic, no warning path exists)", () => {
+    const info = deriveModel(loadedEntry("8192"), qwenProps(), opts(), undefined);
     expect(info!.limit.context).toBe(160000);
-    expect(ctx.warnings.some((w) => w.includes("disagrees"))).toBe(true);
   });
 
   it("--ctx-size is used when props are absent", () => {
-    const info = deriveModel(loadedEntry("8192"), null, opts(), undefined, dctx());
+    const info = deriveModel(loadedEntry("8192"), null, opts(), undefined);
     expect(info!.limit.context).toBe(8192);
   });
 
   it("meta.n_ctx is used when props and args are absent (plain-server link)", () => {
-    const info = deriveModel(entry("m", { meta: { n_ctx: 4096 } }), null, opts(), undefined, dctx());
+    const info = deriveModel(entry("m", { meta: { n_ctx: 4096 } }), null, opts(), undefined);
     expect(info!.limit.context).toBe(4096);
   });
 
   it("defaults when nothing is available", () => {
-    const info = deriveModel(entry("m"), null, opts(), undefined, dctx());
+    const info = deriveModel(entry("m"), null, opts(), undefined);
     expect(info!.limit.context).toBe(BUILTIN_PROVIDER_OPTIONS.defaults.limit.context);
   });
 
@@ -138,71 +136,70 @@ describe("limit.context precedence (override ▸ props ▸ --ctx-size ▸ meta �
       null,
       opts(),
       undefined,
-      dctx(),
     );
     expect(info!.limit.context).toBe(4096);
   });
 
   it("limit.output: override ▸ default (props max_tokens is −1/unlimited, unused)", () => {
-    expect(deriveModel(loadedEntry(), qwenProps(), opts(), undefined, dctx())!.limit.output).toBe(32768);
+    expect(deriveModel(loadedEntry(), qwenProps(), opts(), undefined)!.limit.output).toBe(32768);
     const o = opts({ overrides: { m: { limit: { output: 1234 } } } });
-    expect(deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"], dctx())!.limit.output).toBe(1234);
+    expect(deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"])!.limit.output).toBe(1234);
   });
 });
 
 describe("capability mapping", () => {
   it("props modalities → input (text + vision→image + video→video + audio→audio)", () => {
     const p = { ...qwenProps(), modalities: { vision: true, video: true, audio: true } };
-    expect(deriveModel(loadedEntry(), p, opts(), undefined, dctx())!.capabilities.input).toEqual([
+    expect(deriveModel(loadedEntry(), p, opts(), undefined)!.capabilities.input).toEqual([
       "text", "image", "video", "audio",
     ]);
   });
 
   it("fallback to /models architecture (validated subset) when props are null", () => {
     const q4xl = routerEntries().find((e) => e.id === "qwen3.8-27b-q4xl-dflash2")!;
-    expect(deriveModel(q4xl, null, opts(), undefined, dctx())!.capabilities.input).toEqual(["text"]);
+    expect(deriveModel(q4xl, null, opts(), undefined)!.capabilities.input).toEqual(["text"]);
     const q5xl = routerEntries().find((e) => e.id === "qwen3.8-27b-q5xl")!;
-    expect(deriveModel(q5xl, null, opts(), undefined, dctx())!.capabilities.input).toEqual(["text", "image"]);
+    expect(deriveModel(q5xl, null, opts(), undefined)!.capabilities.input).toEqual(["text", "image"]);
   });
 
   it("unknown modality types are filtered", () => {
     const e = entry("m", { architecture: { input_modalities: ["text", "hologram"], output_modalities: ["text"] } });
-    expect(deriveModel(e, null, opts(), undefined, dctx())!.capabilities.input).toEqual(["text"]);
+    expect(deriveModel(e, null, opts(), undefined)!.capabilities.input).toEqual(["text"]);
   });
 
   it("output modalities: architecture (router-only) ▸ default; override wins", () => {
-    expect(deriveModel(loadedEntry(), null, opts(), undefined, dctx())!.capabilities.output).toEqual(["text"]);
+    expect(deriveModel(loadedEntry(), null, opts(), undefined)!.capabilities.output).toEqual(["text"]);
     const e = entry("m", { status: { value: "loaded", args: [] }, architecture: { input_modalities: ["text"], output_modalities: ["text", "image"] } });
-    expect(deriveModel(e, null, opts(), undefined, dctx())!.capabilities.output).toEqual(["text", "image"]);
+    expect(deriveModel(e, null, opts(), undefined)!.capabilities.output).toEqual(["text", "image"]);
     const o = opts({ overrides: { m: { capabilities: { output: ["text"] } } } });
-    expect(deriveModel(e, null, o, o.overrides["m"], dctx())!.capabilities.output).toEqual(["text"]);
+    expect(deriveModel(e, null, o, o.overrides["m"])!.capabilities.output).toEqual(["text"]);
     // plain entry (no architecture) → default
-    expect(deriveModel(plainEntry(), null, opts(), undefined, dctx())!.capabilities.output).toEqual(["text"]);
+    expect(deriveModel(plainEntry(), null, opts(), undefined)!.capabilities.output).toEqual(["text"]);
   });
 
   it("tools: override ▸ props caps ▸ default", () => {
-    expect(deriveModel(loadedEntry(), qwenProps(), opts(), undefined, dctx())!.capabilities.tools).toBe(true);
+    expect(deriveModel(loadedEntry(), qwenProps(), opts(), undefined)!.capabilities.tools).toBe(true);
     const p = { ...qwenProps(), caps: { ...qwenProps().caps, supports_tools: false } };
-    expect(deriveModel(loadedEntry(), p, opts(), undefined, dctx())!.capabilities.tools).toBe(false);
+    expect(deriveModel(loadedEntry(), p, opts(), undefined)!.capabilities.tools).toBe(false);
     const o = opts({ overrides: { m: { capabilities: { tools: false } } } });
-    expect(deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"], dctx())!.capabilities.tools).toBe(false);
+    expect(deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"])!.capabilities.tools).toBe(false);
   });
 
   it("name: override ▸ prettified id", () => {
-    expect(deriveModel(loadedEntry(), qwenProps(), opts(), undefined, dctx())!.name).toBe("M");
+    expect(deriveModel(loadedEntry(), qwenProps(), opts(), undefined)!.name).toBe("M");
     const o = opts({ overrides: { m: { name: "My Model" } } });
-    expect(deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"], dctx())!.name).toBe("My Model");
+    expect(deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"])!.name).toBe("My Model");
   });
 
   it("time.released = created * 1000 (ms); 0 when created is 0", () => {
-    expect(deriveModel(loadedEntry(), qwenProps(), opts(), undefined, dctx())!.time.released).toBe(1790803842000);
-    expect(deriveModel(entry("m", { created: 0 }), null, opts(), undefined, dctx())!.time.released).toBe(0);
+    expect(deriveModel(loadedEntry(), qwenProps(), opts(), undefined)!.time.released).toBe(1790803842000);
+    expect(deriveModel(entry("m", { created: 0 }), null, opts(), undefined)!.time.released).toBe(0);
   });
 });
 
 describe("plain-server entry (no status/architecture, has meta)", () => {
   it("with props → props-derived capabilities, enabled, created-based released", () => {
-    const info = deriveModel(plainEntry(), plainProps(), opts(), undefined, dctx())!;
+    const info = deriveModel(plainEntry(), plainProps(), opts(), undefined)!;
     expect(info.enabled).toBe(true);
     expect(info.limit.context).toBe(4096); // props n_ctx
     expect(info.capabilities.input).toEqual(["text"]); // all modalities false
@@ -212,7 +209,7 @@ describe("plain-server entry (no status/architecture, has meta)", () => {
   });
 
   it("with props null → defaults (no architecture link to fall back on)", () => {
-    const info = deriveModel(plainEntry(), null, opts(), undefined, dctx())!;
+    const info = deriveModel(plainEntry(), null, opts(), undefined)!;
     expect(info.limit.context).toBe(4096); // meta.n_ctx
     expect(info.capabilities.input).toEqual(["text"]); // default
     expect(info.capabilities.tools).toBe(true); // default
@@ -254,13 +251,13 @@ describe("variant derivation", () => {
 
   it("autoVariants false → defaults.variants (no derivation)", () => {
     const o = opts({ autoVariants: false, defaults: { ...BUILTIN_PROVIDER_OPTIONS.defaults, variants: [{ id: "fixed" }] } });
-    expect(deriveModel(loadedEntry(), p, o, undefined, dctx())!.variants.map((v) => v.id)).toEqual(["fixed"]);
+    expect(deriveModel(loadedEntry(), p, o, undefined)!.variants.map((v) => v.id)).toEqual(["fixed"]);
   });
 
   it("no props → defaults.variants / []", () => {
-    expect(deriveModel(loadedEntry(), null, opts(), undefined, dctx())!.variants).toEqual([]);
+    expect(deriveModel(loadedEntry(), null, opts(), undefined)!.variants).toEqual([]);
     const o = opts({ defaults: { ...BUILTIN_PROVIDER_OPTIONS.defaults, variants: [{ id: "d1" }] } });
-    expect(deriveModel(loadedEntry(), null, o, undefined, dctx())!.variants.map((v) => v.id)).toEqual(["d1"]);
+    expect(deriveModel(loadedEntry(), null, o, undefined)!.variants.map((v) => v.id)).toEqual(["d1"]);
   });
 
   it("noThinkVariant false → no no-think", () => {
@@ -274,8 +271,8 @@ describe("variant derivation", () => {
 
   it("explicit override variants beat auto-derivation in loaded and unloaded states", () => {
     const o = opts({ overrides: { m: { variants: [{ id: "curated", settings: { k: 1 } }] } } });
-    const loaded = deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"], dctx())!;
-    const unloaded = deriveModel(unloadedEntry(), qwenProps(), o, o.overrides["m"], dctx())!;
+    const loaded = deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"])!;
+    const unloaded = deriveModel(unloadedEntry(), qwenProps(), o, o.overrides["m"])!;
     for (const m of [loaded, unloaded]) {
       expect(m.variants).toEqual([{ id: "curated", settings: { k: 1 } }]);
     }
@@ -286,13 +283,13 @@ describe("extraVariants merging", () => {
   const o = (extra: unknown) => opts({ overrides: { m: { extraVariants: extra as never } } });
 
   it("appends to the derived set (derived order kept)", () => {
-    const info = deriveModel(loadedEntry(), qwenProps(), o([{ id: "turbo", settings: { x: 1 } }]), o([{ id: "turbo", settings: { x: 1 } }]).overrides["m"], dctx())!;
+    const info = deriveModel(loadedEntry(), qwenProps(), o([{ id: "turbo", settings: { x: 1 } }]), o([{ id: "turbo", settings: { x: 1 } }]).overrides["m"])!;
     expect(info.variants.map((v) => v.id)).toEqual(["low", "medium", "xhigh", "no-think", "turbo"]);
   });
 
   it("a same-id extra replaces the derived entry", () => {
     const ovr = [{ id: "low", settings: { chat_template_kwargs: { enable_thinking: true, reasoning_effort: "custom" } } }];
-    const info = deriveModel(loadedEntry(), qwenProps(), o(ovr), o(ovr).overrides["m"], dctx())!;
+    const info = deriveModel(loadedEntry(), qwenProps(), o(ovr), o(ovr).overrides["m"])!;
     expect(info.variants.map((v) => v.id)).toEqual(["low", "medium", "xhigh", "no-think"]);
     expect(info.variants[0]!.settings).toEqual({ chat_template_kwargs: { enable_thinking: true, reasoning_effort: "custom" } });
   });
@@ -306,7 +303,7 @@ describe("extraVariants merging", () => {
         },
       },
     });
-    const info = deriveModel(loadedEntry(), qwenProps(), o2, o2.overrides["m"], dctx())!;
+    const info = deriveModel(loadedEntry(), qwenProps(), o2, o2.overrides["m"])!;
     expect(info.variants).toEqual([
       { id: "a", settings: { rep: true } },
       { id: "b", settings: {} },
@@ -337,7 +334,7 @@ describe("overrides precedence", () => {
         },
       },
     });
-    const info = deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"], dctx())!;
+    const info = deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"])!;
     expect(info.name).toBe("Over");
     expect(info.limit).toEqual({ context: 111, output: 222 });
     expect(info.capabilities.tools).toBe(false);
@@ -345,7 +342,7 @@ describe("overrides precedence", () => {
   });
 
   it("no override → full derivation unchanged", () => {
-    const info = deriveModel(loadedEntry(), qwenProps(), opts(), undefined, dctx())!;
+    const info = deriveModel(loadedEntry(), qwenProps(), opts(), undefined)!;
     expect(info.enabled).toBe(true);
   });
 });
@@ -472,27 +469,27 @@ describe("unloaded policies", () => {
   const e = unloadedEntry();
 
   it("default: included and enabled", () => {
-    expect(deriveModel(e, null, opts(), undefined, dctx())!.enabled).toBe(true);
+    expect(deriveModel(e, null, opts(), undefined)!.enabled).toBe(true);
   });
 
   it("includeUnloaded: false → hidden (null)", () => {
-    expect(deriveModel(e, null, opts({ includeUnloaded: false }), undefined, dctx())).toBeNull();
+    expect(deriveModel(e, null, opts({ includeUnloaded: false }), undefined)).toBeNull();
   });
 
   it("disableUnloaded: true → visible but enabled: false", () => {
-    expect(deriveModel(e, null, opts({ disableUnloaded: true }), undefined, dctx())!.enabled).toBe(false);
+    expect(deriveModel(e, null, opts({ disableUnloaded: true }), undefined)!.enabled).toBe(false);
   });
 
   it("transient states (loading etc.) stay selectable even with disableUnloaded", () => {
     for (const v of ["loading", "downloading", "downloaded"]) {
       const t = entry("m", { status: { value: v, args: [] } });
-      expect(deriveModel(t, null, opts({ disableUnloaded: true }), undefined, dctx())!.enabled, v).toBe(true);
+      expect(deriveModel(t, null, opts({ disableUnloaded: true }), undefined)!.enabled, v).toBe(true);
     }
   });
 
   it("disableUnloaded + override disabled: false → explicitly enabled", () => {
     const o = opts({ disableUnloaded: true, overrides: { m: { disabled: false } } });
-    expect(deriveModel(e, null, o, o.overrides["m"], dctx())!.enabled).toBe(true);
+    expect(deriveModel(e, null, o, o.overrides["m"])!.enabled).toBe(true);
   });
 });
 
@@ -502,8 +499,8 @@ describe("selectProps", () => {
   const cb = { ...qwenProps(), n_ctx: 3 };
   const fresh = new Map([["a", fa]]);
   const cache = {
-    a: { at: 1, props: ca },
-    b: { at: 1, props: cb },
+    a: { at: 1, props: ca, ctxSize: 160000 },
+    b: { at: 1, props: cb, ctxSize: 160000 },
   };
 
   it("fresh beats cache when both present for an id", () => {
@@ -525,25 +522,23 @@ describe("cached vs fresh props: mapping is source-agnostic", () => {
     // simulate the cache round-trip: JSON serialization/deserialization
     const cached = JSON.parse(JSON.stringify(fresh)) as ModelProps;
     const e = loadedEntry();
-    const a = deriveModel(e, fresh, opts(), undefined, dctx())!;
-    const b = deriveModel(e, cached, opts(), undefined, dctx())!;
+    const a = deriveModel(e, fresh, opts(), undefined)!;
+    const b = deriveModel(e, cached, opts(), undefined)!;
     expect(JSON.stringify(b)).toBe(JSON.stringify(a));
   });
 
   it("different content is visible (mapping uses whatever projection it is given)", () => {
     const e = loadedEntry();
     const small = { ...qwenProps(), n_ctx: 4096 };
-    const a = deriveModel(e, qwenProps(), opts(), undefined, dctx())!;
-    const b = deriveModel(e, small, opts(), undefined, dctx())!;
+    const a = deriveModel(e, qwenProps(), opts(), undefined)!;
+    const b = deriveModel(e, small, opts(), undefined)!;
     expect(a.limit.context).not.toBe(b.limit.context);
   });
 
   it("invalidated cache (treated as absent) → fallback path, not an error", () => {
-    const ctx = dctx();
-    const info = deriveModel(unloadedEntry(), null, opts(), undefined, ctx);
+    const info = deriveModel(unloadedEntry(), null, opts(), undefined);
     expect(info).not.toBeNull();
     expect(info!.limit.context).toBe(160000); // --ctx-size fallback
-    expect(ctx.errors).toEqual([]);
   });
 });
 

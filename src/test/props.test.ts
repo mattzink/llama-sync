@@ -7,6 +7,7 @@ import {
   propsEqual,
   type ModelProps,
   type PropsCache,
+  type PropsCacheEntry,
 } from "../props.js";
 
 const fixture = (name: string): unknown =>
@@ -210,7 +211,7 @@ describe("propsEqual / cache merge hygiene", () => {
 
   it("a serialized cache holds only whitelisted scalars (R7 holds for storage too)", () => {
     const cache: PropsCache = {
-      "qwen3.8-27b-q5xl-dflash2": { at: 1234, props: qwen() },
+      "qwen3.8-27b-q5xl-dflash2": { at: 1234, props: qwen(), ctxSize: 262144 },
     };
     const serialized = JSON.stringify(cache);
     expect(serialized).not.toContain("chat_template");
@@ -222,14 +223,15 @@ describe("propsEqual / cache merge hygiene", () => {
 });
 
 describe("evictAndValidate", () => {
-  const entry = (n_ctx: number | null): { at: number; props: ModelProps } => ({
+  const entry = (n_ctx: number | null, ctxSize: number | null = n_ctx): PropsCacheEntry => ({
     at: 1,
     props: { ...qwen(), n_ctx, effortLevels: [] },
+    ctxSize,
   });
 
-  it("keeps entries whose id is live and whose n_ctx matches --ctx-size", () => {
+  it("keeps entries whose id is live and whose recorded --ctx-size is unchanged", () => {
     const { cache, dirty } = evictAndValidate(
-      { a: entry(160000), b: entry(4096) },
+      { a: entry(160000, 160000), b: entry(4096, 4096) },
       new Map([
         ["a", 160000],
         ["b", 4096],
@@ -240,32 +242,57 @@ describe("evictAndValidate", () => {
     expect(dirty).toBe(false);
   });
 
+  it("keeps an entry whose runtime n_ctx differs from the arg (server padding, per-slot split)", () => {
+    // the arg is unchanged; the runtime value legitimately differs — not a repoint
+    const { cache, dirty } = evictAndValidate(
+      { a: entry(500224, 500000), b: entry(250112, 500000) },
+      new Map([
+        ["a", 500000],
+        ["b", 500000],
+      ]),
+    );
+    expect(Object.keys(cache).sort()).toEqual(["a", "b"]);
+    expect(dirty).toBe(false);
+  });
+
   it("evicts ids absent from the live list", () => {
-    const { cache, dirty } = evictAndValidate({ a: entry(160000), b: entry(4096) }, new Map([["a", 160000]]));
+    const { cache, dirty } = evictAndValidate(
+      { a: entry(160000, 160000), b: entry(4096, 4096) },
+      new Map([["a", 160000]]),
+    );
     expect(Object.keys(cache)).toEqual(["a"]);
     expect(dirty).toBe(true);
   });
 
-  it("drops an entry whose cached n_ctx no longer matches --ctx-size (preset repointed)", () => {
+  it("drops an entry whose --ctx-size changed since the fetch (preset repointed)", () => {
     const { cache, dirty } = evictAndValidate(
-      { a: entry(160000) },
+      { a: entry(500224, 500000) },
       new Map([["a", 8192]]),
     );
     expect(Object.keys(cache)).toEqual([]);
     expect(dirty).toBe(true);
   });
 
-  it("the guard is inert when status.args is absent (plain servers: ctxSize null)", () => {
+  it("drops a legacy entry (no recorded ctxSize) once the arg is present", () => {
     const { cache, dirty } = evictAndValidate(
-      { a: entry(160000) },
+      { a: entry(500224, null) },
+      new Map([["a", 500000]]),
+    );
+    expect(Object.keys(cache)).toEqual([]);
+    expect(dirty).toBe(true);
+  });
+
+  it("the guard is inert when status.args is absent on both sides (plain servers)", () => {
+    const { cache, dirty } = evictAndValidate(
+      { a: entry(160000, null) },
       new Map([["a", null]]),
     );
     expect(Object.keys(cache)).toEqual(["a"]);
     expect(dirty).toBe(false);
   });
 
-  it("an entry with null n_ctx is never invalidated by the guard", () => {
-    const { cache, dirty } = evictAndValidate({ a: entry(null) }, new Map([["a", 8192]]));
+  it("the guard ignores n_ctx entirely (null or not)", () => {
+    const { cache, dirty } = evictAndValidate({ a: entry(null, 160000) }, new Map([["a", 160000]]));
     expect(Object.keys(cache)).toEqual(["a"]);
     expect(dirty).toBe(false);
   });
