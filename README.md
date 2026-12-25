@@ -52,9 +52,13 @@ its values win per key over the provisioned ones.
 The service URL is the **`url` option**. The root form (no trailing
 `/v1`) is canonical — `/props` is served at the root on both engines
 (and llama.cpp's `/models/sse` there too) — and a trailing `/v1` is
-tolerated and stripped where needed. A `providers.<id>` entry's
+tolerated and stripped where needed. The plugin appends `/v1` to the
+provider's chat base URL when it provisions the record, because the
+OpenAI-compatible package appends `/chat/completions` (Basalt serves
+that route only under `/v1`). A `providers.<id>` entry's
 `settings.baseURL` wins over the option, and `url` may be omitted
-entirely when one exists.
+entirely when one exists (include `/v1` there for OpenAI-compatible
+chat).
 
 ## Requirements
 
@@ -200,7 +204,7 @@ the important ones (all per provider):
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `url` | `null` | The service's base URL (http/https). The root form (no trailing `/v1`) is canonical — `/props` is served at the root on both engines (and llama.cpp's `/models/sse` there too) — and a trailing `/v1` is tolerated and stripped where needed. A `providers.<id>` config entry's `settings.baseURL` wins over the option; with neither present the provider is inert (one log line after a cycle) |
+| `url` | `null` | The service's base URL (http/https). The root form (no trailing `/v1`) is canonical — `/props` is served at the root on both engines (and llama.cpp's `/models/sse` there too) — and a trailing `/v1` is tolerated and stripped where needed. The provisioned chat base URL ends in `/v1` (the OpenAI-compatible package appends `/chat/completions`). A `providers.<id>` config entry's `settings.baseURL` wins over the option (include `/v1` there for OpenAI-compatible chat); with neither present the provider is inert (one log line after a cycle) |
 | `engine` | `"auto"` | Engine adapter: `"auto"` detects llama.cpp vs Basalt from the `/models` rows (`owned_by: "basalt"` / `reasoning`), falling back to llama.cpp when no marker is present. Set `"llamacpp"` or `"basalt"` explicitly when a proxy strips the markers or detection must be deterministic |
 | `headers` | `{}` | Headers sent on the plugin's own requests — and, via the provisioned provider record, on OpenCode's chat requests too. E.g. `Authorization` for a router behind `--api-key` |
 | `sse` / `refreshMs` | `true` / `30000` | The trigger pair: with SSE active, llama.cpp router events drive refreshes and the poll is the safety net that bounds staleness; on plain servers, Basalt (no SSE endpoint), or with `sse: false` the poll is the sole trigger |

@@ -1028,14 +1028,23 @@ tolerated and stripped for those endpoints. A `providers.<id>` config entry's `s
 the option when present, and with neither present the provider is inert
 (§9.1).
 
+The provisioned `settings.baseURL` is normalized to an OpenAI-style
+`/v1` base (the `url` option with `/v1` appended when absent): the
+OpenAI-compatible package appends `/chat/completions` to it, and both
+engines serve their OpenAI routes under `/v1` — Basalt's root
+`/chat/completions` is a 404. A user config entry that overrides
+`settings.baseURL` is taken as written, so it carries `/v1` too.
+
 **Provisioning.** The provider needs no `providers.<id>` entry at all:
 the plugin's transform (§2.3) writes one into the provider registry —
 the OpenAI-compatible AI-SDK package, an `enabled` activation, and the
-`settings.baseURL` / top-level `headers` the options supply — so OpenCode
-can chat with the service without any user configuration. Both the
-plugin's own requests and OpenCode's chat requests then use the same
-record: one source of truth, with the user's own config able to override
-any of it.
+OpenAI-style `settings.baseURL` / top-level `headers` the options supply —
+so OpenCode can chat with the service without any user configuration.
+Both the plugin's own requests and OpenCode's chat requests then use the
+same record: one source of truth, with the user's own config able to
+override any of it. The plugin reads that `/v1` base for the model list
+(both engines serve `/v1/models`) and strips the trailing `/v1` for root
+endpoints (`/props`, `/models/sse`).
 
 Mechanics (verified against the pinned `@opencode/plugin` types and the
 opencode core):
@@ -1112,9 +1121,11 @@ is documented in [`options.example.jsonc`](../options.example.jsonc) and
 the [README](../README.md). The keys with real semantics behind them
 (all per provider):
 
-- `url` — the service's base URL; a `providers.<id>` config entry's
-  `settings.baseURL` wins over it, and with neither present the provider
-  is inert (§7.1).
+- `url` — the service's base URL; the provisioned provider record's
+  `settings.baseURL` normalizes it to end in `/v1` for OpenAI-compatible
+  chat (§7.1). A `providers.<id>` config entry's `settings.baseURL` wins
+  over it (include `/v1` there for chat), and with neither present the
+  provider is inert (§7.1).
 - `engine` — `"auto"` (default) resolves the engine per response from
   the `/models` row markers (Basalt rows carry `owned_by: "basalt"` or
   a `reasoning` object; otherwise llama.cpp). `"llamacpp"` or `"basalt"`

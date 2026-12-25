@@ -91,6 +91,16 @@ function rootUrl(base: string): string {
   return base.replace(/\/v1\/?$/, "").replace(/\/+$/, "");
 }
 
+/**
+ * The OpenAI-compatible package appends /chat/completions to settings.baseURL,
+ * and both engines serve their OpenAI routes under /v1. The url option is
+ * canonical without /v1, so the provisioned chat base URL always ends in /v1.
+ */
+function apiBaseUrl(base: string): string {
+  const trimmed = base.replace(/\/+$/, "");
+  return /\/v1$/.test(trimmed) ? trimmed : `${trimmed}/v1`;
+}
+
 /** options.jsonc sibling of src/index.ts (published in the npm package). */
 function readOptionsFile(): string | null {
   try {
@@ -474,7 +484,7 @@ export default Plugin.define({
           p.package = AISDK_PACKAGE;
           p.activation = "enabled";
           if (rt.opts.url !== null) {
-            p.settings = { ...(p.settings ?? {}), baseURL: rt.opts.url };
+            p.settings = { ...(p.settings ?? {}), baseURL: apiBaseUrl(rt.opts.url) };
           }
           if (Object.keys(rt.opts.headers).length > 0) {
             p.headers = { ...(p.headers ?? {}), ...rt.opts.headers };

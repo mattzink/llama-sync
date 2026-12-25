@@ -14,9 +14,11 @@
   // `url` is the service's base URL (llama.cpp or Basalt). The root form
   // (no trailing /v1) is canonical — /props and /models/sse are served at
   // the root — and a trailing /v1 is tolerated and stripped where needed.
-  // If you keep a providers.<id> entry in opencode.jsonc, its
-  // settings.baseURL wins over the option (and `url` may be omitted
-  // entirely).
+  // The provisioned provider settings.baseURL ends in /v1 (the OpenAI-
+  // compatible package appends /chat/completions, which Basalt serves
+  // only under /v1). If you keep a providers.<id> entry in opencode.jsonc,
+  // its settings.baseURL wins over the option (include /v1 there for chat;
+  // `url` may be omitted entirely).
   //
   // Legacy form: a file (or options object) with a "providerID" key is read
   // as one provider's flat options, named by that key. Still accepted; the

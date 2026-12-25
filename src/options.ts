@@ -63,9 +63,10 @@ export interface ProviderOptions {
   /**
    * The service's base URL (http/https). The root form (no trailing /v1)
    * is canonical — /props and /models/sse are served at the root — and a
-   * trailing /v1 is tolerated and stripped where needed. Null: the
-   * provider record's settings.baseURL (a user config entry) is the URL
-   * source instead.
+   * trailing /v1 is tolerated and stripped where needed. The provisioned
+   * provider record's settings.baseURL ends in /v1 for OpenAI-compatible
+   * chat. Null: the provider record's settings.baseURL (a user config
+   * entry) is the URL source instead.
    */
   url: string | null;
   /**
