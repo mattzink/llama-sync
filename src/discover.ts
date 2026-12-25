@@ -1,13 +1,23 @@
 /**
  * Discovery: fetch + defensive parse of GET {baseURL}{modelsPath}.
  *
- * The endpoint is an OpenAI-compatible list enriched with llama.cpp details.
- * Router-mode entries carry `status{value,args,preset}`, `architecture`,
- * `source`, `can_remove`; plain single-instance entries are leaner (no
- * status/architecture; `meta` present). The parser retains a minimal
- * projection only — the verbose `status.preset` TOML (and `args` beyond
- * `--ctx-size` extraction) never survives past this boundary.
+ * The endpoint is an OpenAI-compatible list enriched by the engine behind
+ * it (llama.cpp router/plain or Basalt). Both expose `data[]` rows; the
+ * parser resolves the engine and retains only the minimal projection the
+ * mapping needs. Verbose fields such as llama.cpp's `status.preset` TOML,
+ * `args` beyond `--ctx-size`, Basalt's `kv`/`basalt` cards, and provider
+ * markers never survive past this boundary.
  */
+
+import {
+  getEngine,
+  resolveEngine,
+  type EngineKind,
+  type EngineOption,
+} from "./engines/index.js";
+import type { ModelRowExtras, ReasoningInfo } from "./engines/types.js";
+
+export type { EngineKind, EngineOption };
 
 export interface ModelStatus {
   value: string;
@@ -27,6 +37,10 @@ export interface ModelEntry {
   architecture?: { input_modalities: string[]; output_modalities: string[] };
   /** meta.n_ctx only (plain entries always; router entries while the child runs). */
   meta?: { n_ctx: number };
+  /** Normalized list-level reasoning tiers (Basalt; absent on llama.cpp). */
+  reasoning?: ReasoningInfo;
+  /** Basalt's sleep flag (independent of load status; not an unloaded state). */
+  asleep?: boolean;
 }
 
 export function isRecord(v: unknown): v is Record<string, unknown> {
@@ -36,15 +50,30 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
 const strArray = (v: unknown): string[] | null =>
   Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null;
 
-export function parseModelsList(json: unknown): ModelEntry[] | null {
+export interface ModelsResult {
+  engine: EngineKind;
+  entries: ModelEntry[];
+}
+
+export function parseModelsResponse(
+  json: unknown,
+  engineOption: EngineOption = "auto",
+): ModelsResult | null {
   if (typeof json !== "object" || json === null || Array.isArray(json)) return null;
   const data = (json as Record<string, unknown>)["data"];
   if (!Array.isArray(data)) return null;
+  const rows = data.filter(
+    (raw): raw is Record<string, unknown> & { id: string } =>
+      typeof raw === "object" &&
+      raw !== null &&
+      !Array.isArray(raw) &&
+      typeof raw["id"] === "string" &&
+      raw["id"] !== "",
+  );
+  const engine = resolveEngine(engineOption, rows);
+  const profile = getEngine(engine);
   const out: ModelEntry[] = [];
-  for (const raw of data) {
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
-    const r = raw as Record<string, unknown>;
-    if (typeof r["id"] !== "string" || r["id"] === "") continue;
+  for (const r of rows) {
     const e: ModelEntry = {
       id: r["id"],
       aliases: strArray(r["aliases"]) ?? [],
@@ -75,9 +104,19 @@ export function parseModelsList(json: unknown): ModelEntry[] | null {
         e.meta = { n_ctx: m["n_ctx"] };
       }
     }
+    const extras: ModelRowExtras = profile.parseRowExtras(r);
+    if (extras.reasoning) e.reasoning = extras.reasoning;
+    if (extras.asleep !== undefined) e.asleep = extras.asleep;
     out.push(e);
   }
-  return out;
+  return { engine, entries: out };
+}
+
+export function parseModelsList(
+  json: unknown,
+  engineOption: EngineOption = "auto",
+): ModelEntry[] | null {
+  return parseModelsResponse(json, engineOption)?.entries ?? null;
 }
 
 export interface HttpOutcome {
@@ -144,11 +183,12 @@ export async function fetchModels(
   url: string,
   headers: Record<string, string>,
   timeoutMs: number,
+  engineOption: EngineOption = "auto",
   fetchImpl: typeof fetch = fetch,
-): Promise<ModelEntry[] | null> {
+): Promise<ModelsResult | null> {
   const out = await fetchHttp(url, headers, timeoutMs, undefined, fetchImpl);
   if (out.status < 200 || out.status >= 300) return null;
-  return parseModelsList(out.json);
+  return parseModelsResponse(out.json, engineOption);
 }
 
 /** `--ctx-size <n>` from a router status argv. null when absent or malformed. */
@@ -163,27 +203,26 @@ export function ctxSizeFromArgs(args: readonly string[] | undefined): number | n
 }
 
 /**
- * Plain single-instance entries have no `status` field at all: the model is
- * loaded by construction, so props are always available for them.
+ * Status classification is engine-specific: llama.cpp treats loaded/sleeping
+ * and status-less plain entries as running, while Basalt treats loaded and
+ * unloaded rows as props-safe and counts `failed` under the unloaded policy.
  */
-export function isRunningStatus(e: ModelEntry): boolean {
-  if (!e.status) return true;
-  return e.status.value === "loaded" || e.status.value === "sleeping";
+export function isRunningStatus(e: ModelEntry, engine: EngineKind = "llamacpp"): boolean {
+  return getEngine(engine).isRunning(e);
 }
 
-export function isUnloadedStatus(e: ModelEntry): boolean {
-  return e.status?.value === "unloaded";
+export function isUnloadedStatus(e: ModelEntry, engine: EngineKind = "llamacpp"): boolean {
+  return getEngine(engine).isUnloaded(e);
 }
 
 /**
  * Which entries get a GET /props call this poll, and with which `autoload`.
- * null = skip (no running child; the 400 would be deterministic).
+ * null = skip (no running child, transient state, or failed start).
  */
 export function propsCall(
   e: ModelEntry,
   opts: { propsForUnloaded: "never" | "autoload" },
+  engine: EngineKind = "llamacpp",
 ): { autoload: boolean } | null {
-  if (isRunningStatus(e)) return { autoload: false };
-  if (isUnloadedStatus(e) && opts.propsForUnloaded === "autoload") return { autoload: true };
-  return null;
+  return getEngine(engine).propsCall(e, opts);
 }

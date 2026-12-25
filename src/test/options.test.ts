@@ -296,6 +296,28 @@ describe("resolveOptions: variantReasoningEfforts (per provider)", () => {
   });
 });
 
+describe("resolveOptions: engine (per provider)", () => {
+  it("defaults to auto; reads ctx or file; ctx wins per key", () => {
+    expect(resolveOptions({ gpuz: {} }, null).gpuz!.engine).toBe("auto");
+    expect(resolveOptions({ gpuz: { engine: "basalt" } }, null).gpuz!.engine).toBe("basalt");
+    expect(resolveOptions({}, JSON.stringify({ gpuz: { engine: "llamacpp" } })).gpuz!.engine).toBe("llamacpp");
+    expect(
+      resolveOptions({ gpuz: { engine: "basalt" } }, JSON.stringify({ gpuz: { engine: "llamacpp" } })).gpuz!
+        .engine,
+    ).toBe("basalt");
+  });
+
+  it("invalid values fall back to the next valid source, then auto", () => {
+    expect(
+      resolveOptions({ gpuz: { engine: "nope" } }, JSON.stringify({ gpuz: { engine: "basalt" } })).gpuz!
+        .engine,
+    ).toBe("basalt");
+    expect(resolveOptions({ gpuz: { engine: "nope" } }, JSON.stringify({ gpuz: { engine: 42 } })).gpuz!.engine).toBe(
+      "auto",
+    );
+  });
+});
+
 describe("resolveOptions: excludeModels (per provider; regex source, null disables)", () => {
   it("the built-in default applies", () => {
     expect(resolveOptions({ gpuz: {} }, null).gpuz!.excludeModels).toBe("^models--");
@@ -334,6 +356,7 @@ describe("built-ins", () => {
   it("carry the documented defaults", () => {
     expect(BUILTIN_PROVIDER_OPTIONS).toMatchObject({
       url: null,
+      engine: "auto",
       headers: {},
       modelsPath: "/models",
       propsPath: "/props",

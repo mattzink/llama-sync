@@ -11,11 +11,12 @@
   // precedence per key, per provider). npm installs ship no sibling
   // options file.
   //
-  // `url` is the service's base URL. The root form (no trailing /v1) is
-  // canonical — llama.cpp serves /props and /models/sse at the root — and
-  // a trailing /v1 is tolerated and stripped where needed. If you keep a
-  // providers.<id> entry in opencode.jsonc, its settings.baseURL wins over
-  // the option (and `url` may be omitted entirely).
+  // `url` is the service's base URL (llama.cpp or Basalt). The root form
+  // (no trailing /v1) is canonical — /props and /models/sse are served at
+  // the root — and a trailing /v1 is tolerated and stripped where needed.
+  // If you keep a providers.<id> entry in opencode.jsonc, its
+  // settings.baseURL wins over the option (and `url` may be omitted
+  // entirely).
   //
   // Legacy form: a file (or options object) with a "providerID" key is read
   // as one provider's flat options, named by that key. Still accepted; the
@@ -23,6 +24,12 @@
 
   "gpuz": {
     "url": "http://host:8080",
+
+    // Backend engine: "auto" (default) detects llama.cpp vs Basalt from
+    // the /models rows (Basalt rows carry owned_by: "basalt" / reasoning),
+    // falling back to llama.cpp. Force "llamacpp" or "basalt" when a proxy
+    // strips the markers or detection must be deterministic.
+    // "engine": "auto",
 
     // Headers sent on the plugin's own requests — and, via the provider
     // record, on chat requests too. E.g. Authorization for a router behind
@@ -34,7 +41,9 @@
     // "modelsPath": "/models",
     // "propsPath": "/props",
 
-    // Unloaded router presets:
+    // Unloaded-model policy (llama.cpp `unloaded`, plus Basalt `unloaded`
+    // and `failed` when Basalt's opt-in lazy loading is enabled; Basalt
+    // `loading` stays transient/selectable and `asleep` is not unloaded):
     //   includeUnloaded: false — hidden
     //   disableUnloaded: true  — visible but not selectable (wins)
     // "includeUnloaded": true,
@@ -53,15 +62,19 @@
     // plain servers).
     // "refreshMs": 30000,
 
-    // Router SSE change stream (router mode only; 404/405 disables it).
+    // llama.cpp router SSE change stream (router mode only; 404/405
+    // disables it). Basalt has no SSE endpoint: the plugin skips it and
+    // polls.
     // "sse": true,
 
     // Fetch timeout for the models list and every props call.
     // "timeoutMs": 5000,
 
-    // Variant derivation. Effort variants come from the service's own
-    // structured field (chat_template_caps.reasoning_effort_levels,
-    // b11944 and later); builds without it get no effort variants.
+    // Variant derivation. llama.cpp effort variants come from
+    // chat_template_caps.reasoning_effort_levels (b11944 and later);
+    // Basalt tiers come from the model list's reasoning.supported_efforts
+    // (highest-first, normalized lowest-first) with "none" mapped to
+    // no-think. Builds/engines without tier data get no effort variants.
     // "autoVariants": true,
     // "variantReasoningEfforts": ["low", "medium", "xhigh"],  // null = all service-reported levels
     // "noThinkVariant": true,
@@ -97,9 +110,12 @@
     //   "other-name": { "model": "some-model-id", "name": "Other Name" }
     // },
 
-    // Props for unloaded models: "never" (default — the plugin never causes
-    // a load) or "autoload" (destructive on max_instances: 1 routers: a load
-    // can LRU-evict the active model).
+    // Props for unloaded llama.cpp router models: "never" (default — the
+    // plugin never causes a load) or "autoload" (destructive on
+    // max_instances: 1 routers: a load can LRU-evict the active model).
+    // When Basalt's opt-in lazy loading is enabled, unloaded props are
+    // metadata-only reads fetched without autoload regardless of this option;
+    // Basalt loading/failed rows skip props.
     // "propsForUnloaded": "never",
 
     // Persist last-known props per model id so unloaded models keep their

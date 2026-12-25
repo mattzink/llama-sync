@@ -1,0 +1,24 @@
+{
+  "default_generation_settings": {
+    "n_ctx": 163840,
+    "params": { "temperature": 0.7, "max_tokens": -1 }
+  },
+  "total_slots": 1,
+  "model_alias": "basalt-think-27b",
+  "model_ftype": "Q5_K - Medium",
+  "modalities": { "vision": true, "video": true, "audio": false },
+  "media_marker": "MEDIA-MARKER-SENTINEL",
+  "chat_template": "fixture template: Supported types are __media__ MEDIA-MARKER-SENTINEL unloaded prose",
+  "chat_template_caps": {
+    "supports_tool_calls": true,
+    "supports_parallel_tool_calls": true,
+    "supports_reasoning_effort": true,
+    "supports_system_role": true,
+    "supports_preserve_reasoning": true
+  },
+  "is_sleeping": false,
+  "models_autoload": true,
+  "build_info": "basalt fixture",
+  "model_path": "fixture-model-path",
+  "basalt": { "card": "fixture-card" }
+}

@@ -1,10 +1,10 @@
 # Design
 
 This document describes how `llama-sync` works **today**: its purpose,
-architecture, the llama.cpp service surface it consumes (in both server
-modes), the refresh algorithm, the mapping to `Model.Info`, configuration,
-and its error, recovery, and persistence behavior. It reflects the current
-implementation in `src/`.
+architecture, the engine service surfaces it consumes (llama.cpp in both
+server modes and Basalt), the refresh algorithm, the mapping to
+`Model.Info`, configuration, and its error, recovery, and persistence
+behavior. It reflects the current implementation in `src/`.
 
 For installation and options, see the [README](../README.md) and
 [`options.example.jsonc`](../options.example.jsonc); for testing (unit,
@@ -16,31 +16,39 @@ future work, see [`futures.md`](futures.md).
 `llama-sync` is an **OpenCode V2 plugin** that keeps a **live model
 inventory** for one or more custom OpenAI-compatible providers backed by
 llama.cpp services (`llama-server`, or its router mode with multiple
-presets). One plugin entry manages every provider in its options map. It
-watches each service's management endpoints — `GET /models` for the list,
-`GET /props` for per-model knowledge, and the router's `GET /models/sse`
-stream for change notification where present — and publishes the models to
-OpenCode's provider registry with correct limits, capabilities, and
-thinking/reasoning **variants**, so that models never have to be listed by
-hand in `opencode.jsonc`. The plugin also provisions each managed
-provider's registry record (the OpenAI-compatible package, an enabled
-activation, the service settings), so the providers need no
-`opencode.jsonc` entry at all (§7.1).
+presets) or Basalt. One plugin entry manages every provider in its
+options map. It watches each service's management endpoints — `GET
+/models` for the list, `GET /props` for per-model knowledge, and the
+llama.cpp router's `GET /models/sse` stream for change notification
+where present — and publishes the models to OpenCode's provider registry
+with correct limits, capabilities, and thinking/reasoning **variants**,
+so that models never have to be listed by hand in `opencode.jsonc`. The
+plugin also provisions each managed provider's registry record (the
+OpenAI-compatible package, an enabled activation, the service settings),
+so the providers need no `opencode.jsonc` entry at all (§7.1).
 
 OpenCode has built-in model discovery only for **Ollama**, **LM Studio**,
 and **vLLM**; for any other OpenAI-compatible runtime its documentation
 prescribes the custom-provider recipe with explicitly listed models. A
-plugin is the correct mechanism for llama.cpp.
+plugin is the correct mechanism for llama.cpp and Basalt.
 
 **Support scope:** any recent llama.cpp server (the b11277 generation —
 the builds that serve `GET /props` including `chat_template_caps`) in
 either mode — **router mode** (multiple presets, each a child
 `llama-server` process) or **plain single-instance `llama-server`** (one
-model, no `status` enrichment). Effort variants derive from the
-structured reasoning-effort fields added in **b11944** (§3.2); on builds
-before that the plugin runs unchanged and simply emits no effort
-variants. The compatibility matrix and the fallback chain for every
-router-only field are in [§3.4](#34-router-vs-plain-single-instance).
+model, no `status` enrichment) — and **Basalt**, an OpenAI-compatible
+server whose lazy-loading feature is opt-in on the service; when enabled,
+its `/models` rows can report `loaded`, `unloaded`, `loading`, or `failed`
+states, its `/props` answers for loaded and unloaded models as a
+metadata-only read, and its reasoning tiers live on the list rows rather
+than in props (§3.5). Effort variants for
+llama.cpp derive from the structured reasoning-effort fields added in
+**b11944** (§3.2); on builds before that the plugin runs unchanged and
+simply emits no effort variants. The engine adapter layer (§2.2) detects
+or enforces the engine per provider (`engine: "auto" | "llamacpp" |
+"basalt"`, §7.2). The llama.cpp compatibility matrix and the fallback
+chain for every router-only field are in
+[§3.4](#34-router-vs-plain-single-instance).
 
 What OpenCode gets:
 
@@ -54,17 +62,21 @@ What OpenCode gets:
 - **Per-model config out of `opencode.jsonc`** — display names, limits,
   capabilities, and variants live in versioned plugin options, not the
   global config.
-- **Template-derived model knowledge** — per-model capability flags,
-  context limit, modalities, and thinking/reasoning variants are derived
-  from `GET /props`, and the last-known projection is **persisted** so a
-  model that is currently unloaded still carries its previously derived
-  values ([§8](#8-persistence-and-change-detection)).
+- **Service-derived model knowledge** — per-model capability flags,
+  context limit, and modalities are derived from `GET /props`, and
+  thinking/reasoning variants come from the engine's structured effort
+  tiers (llama.cpp props fields or Basalt list-level reasoning), with the
+  last-known props projection **persisted** so a llama.cpp model that is
+  currently unloaded still carries its previously derived values
+  ([§8](#8-persistence-and-change-detection)).
 
 The plugin is **read-only by default**: it never causes a model to load
-(props are fetched only for `loaded`/`sleeping` models, always with
-`autoload=false`), it never publishes an empty list on a failed fetch, and
-it never throws out of `setup(ctx)` — the OpenCode server keeps running in
-every failure mode.
+(llama.cpp props are fetched only for `loaded`/`sleeping` models, always
+with `autoload=false`; Basalt `/props` for loaded and unloaded rows is a
+metadata-only read that never loads, and loading/failed rows skip the
+call), it never publishes an empty list on a failed fetch, and it never
+throws out of `setup(ctx)` — the OpenCode server keeps running in every
+failure mode.
 
 **Non-goals:** no model load/unload control (no `POST /models/load` /
 `POST /models/unload`); no per-model request behavior — the mapped
@@ -115,10 +127,16 @@ llama-sync/
     │                           #   lifecycle, refresh loop, SSE connection,
     │                           #   provider-record provisioning,
     │                           #   ctx.storage plumbing
-    ├── discover.ts             # fetch + defensive parse of GET /models (pure)
+    ├── discover.ts             # fetch + defensive parse of GET /models (pure);
+    │                           #   engine selection + minimal projection
+    ├── engines/                # per-engine adapter profiles (pure):
+    │   ├── types.ts            #   shared engine/variant interfaces
+    │   ├── index.ts            #   registry, auto-detection, profile lookup
+    │   ├── llamacpp.ts         #   llama.cpp status/props/variant rules
+    │   └── basalt.ts           #   Basalt status/props/reasoning rules
     ├── props.ts                # fetch + whitelist parse of GET /props (drops
-    │                           #   jinja; caps + the structured effort levels);
-    │                           #   pure props-cache merge/evict/validate helpers
+    │                           #   jinja; engine-neutral caps); pure
+    │                           #   props-cache merge/evict/validate helpers
     ├── sse.ts                  # SSE frame parser, event validation, coalescing
     │                           #   scheduler, backoff schedule (pure); the live
     │                           #   connection lives in index.ts
@@ -150,10 +168,11 @@ and are unaffected.
 | Module | Role | Purity |
 | --- | --- | --- |
 | `src/index.ts` | `Plugin.define` entry: option resolution into the provider map, per-provider seed load, the transform registration (record provisioning + inventory publish), the per-provider refresh loop and live SSE connection, `ctx.storage` plumbing, cleanup on dispose | the **only** module that touches `ctx` |
-| `src/discover.ts` | `GET {baseURL}{modelsPath}` fetch + defensive parse into the minimal `ModelEntry` projection; the shared bounded `fetchHttp` helper; `--ctx-size` extraction; status classification and the props-call gate | pure (fetch injected) |
-| `src/props.ts` | `GET {rootURL}{propsPath}` fetch + **whitelist parse** into the `ModelProps` projection (the jinja template never survives); the structured effort-level read of §6.2; the props-cache merge/evict/validate helpers | pure (fetch injected) |
+| `src/discover.ts` | `GET {baseURL}{modelsPath}` fetch + defensive parse into the minimal `ModelEntry` projection; resolves the engine per response; the shared bounded `fetchHttp` helper; `--ctx-size` extraction; delegating status classification and the props-call gate | pure (fetch injected) |
+| `src/engines/` | one profile per backend engine: response-row detection, engine-specific list extras (Basalt reasoning tiers and `asleep`), status classification, props eligibility, variant-source normalization, and SSE capability. Adding an engine adds a profile and a registry entry, not a branch in the pipeline | pure |
+| `src/props.ts` | `GET {rootURL}{propsPath}` fetch + **whitelist parse** into the `ModelProps` projection (the jinja template never survives); the engine-neutral capability normalization (either tool-support flag); the structured effort-level read of §6.2; the props-cache merge/evict/validate helpers | pure (fetch injected) |
 | `src/sse.ts` | SSE frame parser, event validation, burst-coalescing scheduler (`createScheduler`), reconnect backoff schedule, connect-outcome classification (404/405 → disabled) | pure |
-| `src/map.ts` | `buildInventory`: each `ModelEntry` (+ props projection + options) → `Model.Info` via the derivation chain of [§6](#6-mapping-to-modelinfo); aliases; the `excludeModels` filter (`filterExcluded`, §7.2); `selectProps` (fresh ▸ cached ▸ null) | pure |
+| `src/map.ts` | `buildInventory`: each `ModelEntry` (+ props projection + options + engine profile) → `Model.Info` via the derivation chain of [§6](#6-mapping-to-modelinfo); aliases; the `excludeModels` filter (`filterExcluded`, §7.2); `selectProps` (fresh ▸ cached ▸ null) | pure |
 | `src/options.ts` | `resolveOptions`: the provider id → options map (bare-string shorthand; the legacy flat `providerID` form), resolved per provider and per key — `ctx.options` ▸ `options.jsonc` sibling ▸ built-in defaults — with validation and non-throwing fallbacks; the tiny JSONC stripper | pure |
 | `src/hash.ts` | `canonicalHash` over the inventory projection, `stableStringify`, `sha256Hex` | pure |
 
@@ -220,15 +239,17 @@ flowchart TD
     H --> Q["dispose: clear timer, close SSE"]
 ```
 
-## 3. The llama.cpp service surface
+## 3. Engine service surfaces
 
-Everything below is source-verified for llama.cpp **b11277** (commit
-`eae11d221`) in both server modes, and against the `@opencode/plugin`
-type definitions (the authoritative plugin API contract). The structured
-reasoning-effort fields (§3.2) are verified against the **b11944** line
-that added them. Where a fact differs by mode, the difference is marked;
+Everything in §3.1–§3.4 is source-verified for llama.cpp **b11277**
+(commit `eae11d221`) in both server modes, and against the
+`@opencode/plugin` type definitions (the authoritative plugin API
+contract). The structured reasoning-effort fields (§3.2) are verified
+against the **b11944** line that added them. Where a fact differs by
+mode, the difference is marked;
 [§3.4](#34-router-vs-plain-single-instance) collects the full matrix and
-the plugin's fallback for every router-only field.
+the plugin's fallback for every router-only field. §3.5 covers Basalt,
+the second supported engine.
 
 ### 3.1 `GET /models` — the inventory list
 
@@ -567,6 +588,66 @@ The matrix (source-verified on b11277):
    capability falls to the option/default. A build before b11944 has the
    caps but not the effort fields (§3.2) → likewise no effort variants.
 
+### 3.5 Basalt engine surface
+
+Basalt is an OpenAI-compatible inference server. Its lazy-loading feature
+is opt-in on the service; the profile handles the unloaded/failed states
+when that feature produces them. Its routes and response shapes are a
+distinct engine surface, normalized by the Basalt profile in
+`src/engines/basalt.ts`:
+
+- **Model list (`GET /models` and `GET /v1/models`).** `data[]` rows
+  carry `id`, `created`, `owned_by: "basalt"`, `source`, `status.value`
+  (`loaded`, `loading`, `unloaded`, or `failed`), `asleep`,
+  `meta.n_ctx`, `context_length`, `architecture.input_modalities` /
+  `output_modalities`, `reasoning.supported_efforts` /
+  `reasoning.default_effort`, and optional `kv` and `basalt` objects.
+  With lazy loading enabled, the list can contain unloaded rows alongside
+  loaded ones; rows have no `args` array. A top-level duplicate `models`
+  array is ignored (the parser reads `data[]` only, as with llama.cpp).
+- **Detection.** Basalt rows are identified by `owned_by: "basalt"` or
+  the presence of a `reasoning` object; with no marker the engine
+  resolves to llama.cpp. `engine: "llamacpp"` or `"basalt"` overrides
+  detection when a proxy strips markers or determinism is required. An
+  empty list resolves to llama.cpp, and has nothing to publish until rows
+  exist.
+- **Status and sleep.** `asleep` is a separate flag from `status.value`:
+  a model can be `loaded` and `asleep: true` (the engine process is alive
+  with GPU state suspended). It is not an unloaded state. `failed` marks
+  a failed load and is treated as unloaded-like by the model policy
+  (`includeUnloaded` / `disableUnloaded`), while `loading` remains a
+  transient selectable state.
+- **Props (`GET /props?model=<id>`).** The response is llama.cpp-shaped
+  (`default_generation_settings.n_ctx`, `total_slots`, `model_alias`,
+  `chat_template`, `modalities`, `models_autoload`, `is_sleeping`,
+  `chat_template_caps`, `model_path`, `build_info`, and a `basalt`
+  object). The handler honors only the `model` query parameter; there is
+  no `autoload` semantics. For an `unloaded` row (possible when lazy
+  loading is enabled) it returns 200 with the model's metadata and **does
+  not start a load**; in single-model mode an in-progress load can be
+  waited on, so `loading` and `failed` rows skip the props call. `chat_template_caps` carries only
+  `supports_tool_calls`, `supports_parallel_tool_calls`,
+  `supports_reasoning_effort`, `supports_system_role`, and
+  `supports_preserve_reasoning` — no `supports_tools` and no
+  `reasoning_effort_levels`. The capability union (§6.1) maps
+  `supports_tool_calls` onto tools; the template is dropped at the parse
+  boundary exactly as for llama.cpp (§3.2).
+- **Reasoning tiers.** `reasoning.supported_efforts` is ordered
+  **highest first** and may include `"none"` for thinking off (for
+  example `["xhigh", "high", "low", "none"]`). The list retains a
+  normalized low-to-high effort set and an explicit off flag;
+  `"none"` maps to the `no-think` variant rather than a separate effort
+  id (§6.2). `reasoning.default_effort` is not used for mapping.
+- **No SSE.** Basalt has no `/models/sse` route; a request there matches
+  the model-retrieve path and returns a 404 JSON error. The engine
+  profile marks SSE unsupported, so the plugin skips the attempt and its
+  warning and relies on the `refreshMs` poll. Model-list and props calls
+  support API-key auth via the provider record's existing `headers`.
+- **Cache guard.** Status rows have no `args`, so the llama.cpp
+  `--ctx-size` cache-invalidation guard is inert (null on both sides);
+  fresh props are fetched for every loaded/unloaded entry on each poll,
+  and eviction still follows id removal from `/models`.
+
 ## 4. Lifecycle (`src/index.ts`)
 
 ```
@@ -579,8 +660,9 @@ setup(ctx):
      (package, activation, settings, headers) and set each provider's
      inventory from its seed source
   4. per provider: first refresh (regardless of outcome)
-  5. per provider: open SSE (router only; 404/405 → disabled for that
-     provider's life)
+  5. per provider: open SSE where the resolved engine supports it
+     (llama.cpp router only; no attempt for Basalt; 404/405 → disabled
+     for that provider's life)
   6. per provider: start the safety-net poll timer
   7. on config reload / dispose: clear timers, close SSE
 ```
@@ -618,7 +700,9 @@ Ordering notes:
   on the next cycle with no plugin restart. If no URL can be read, the
   provider stays inert (no polling, no inventory writes) and the
   misconfiguration is logged once the missingness has persisted across a
-  cycle (§9.1, §9.2).
+  cycle (§9.1, §9.2). The refresh resolves the engine (`engine` option or
+  auto-detection on the `/models` response) and stores it for the
+  provider runtime; SSE uses that resolved engine capability.
 
 Publishing is change-driven: the inventory is republished only when its
 canonical hash changes (§5 step 6), then stored in `ctx.storage` and
@@ -634,28 +718,46 @@ runs.
    the effective service URL — the provider record's `settings.baseURL`,
    falling back to the `url` option — **re-read from the current record
    on every poll** (§7.1). The record's top-level headers ride on every
-   fetch the plugin makes (models list, props, SSE).
+   fetch the plugin makes (models list, props, SSE). The `engine` option
+   (`auto` or an explicit engine) is passed to the parser; `auto`
+   resolves from row markers on the response and becomes the runtime's
+   active engine for this poll.
 2. **Parse + filter** `data[]` (defensive: non-array/missing → the whole
    refresh fails, last-good kept, step 9), then drop entries whose id
    matches `excludeModels` (§7.2): an excluded id is treated as absent
    for the rest of the refresh — no props call, no props-cache entry (a
    stale one is evicted in step 4), and an alias targeting it is skipped
-   with the target-absent warn (§6.3).
-3. **Props for eligible entries.** For each entry whose `status.value` is
-   `loaded` or `sleeping` — or that has **no `status` field at all**
-   (plain single-instance server: loaded by construction, §3.4) —
-   `GET {rootURL}{propsPath}?model={id}&autoload=false` (same timeout;
-   bounded concurrency 2) → whitelist parse (§3.2) → `ModelProps | null`.
-   With `propsForUnloaded: "autoload"` (§7.2), `unloaded` entries are
-   fetched too — with `autoload=true`, which makes the router load them
-   on demand (the documented eviction hazard, §3.2) — harmless on plain
-   servers, whose params are ignored. Otherwise the call is skipped for
-   `unloaded`/`downloaded`/`downloading`/`loading` (no running child —
-   the 400 would be deterministic). Any per-model failure → `null`; no
-   retry within the poll; one warn logged as `status + error.message`
-   only (§3.2). The projection's `effortLevels` come straight from the
-   response's `reasoning_effort_levels` (b11944 and later, §3.2) —
-   empty on older builds or when the capability is off (§6.2).
+   with the target-absent warn (§6.3). The engine profile projects only
+   its minimal fields: llama.cpp retains status/args, architecture, and
+   `meta.n_ctx`; Basalt additionally normalizes list-level
+   `reasoning.supported_efforts` into an effort-level set plus an off
+   flag, retains `asleep`, and drops `kv`, the `basalt` card, `model_path`,
+   `source`, and the duplicate top-level `models` array (§3.5).
+3. **Props for eligible entries.** Eligibility is engine-aware:
+   - **llama.cpp:** each entry whose `status.value` is `loaded` or
+     `sleeping` — or that has **no `status` field at all** (plain
+     single-instance server: loaded by construction, §3.4) — is fetched
+     with `GET {rootURL}{propsPath}?model={id}&autoload=false` (same
+     timeout; concurrency 2). With `propsForUnloaded: "autoload"`
+     (§7.2), `unloaded` entries are fetched too — with `autoload=true`,
+     which makes the router load them on demand (the documented eviction
+     hazard, §3.2) — harmless on plain servers, whose params are
+     ignored. Otherwise unloaded/downloaded/downloading/loading entries
+     skip the call (no running child — the 400 would be deterministic).
+   - **Basalt:** `loaded` and `unloaded` entries (the latter when the
+     opt-in lazy-loading feature produces them) are fetched with
+     `autoload=false` — the unloaded read is metadata-only and never
+     triggers a load, so `propsForUnloaded` is not consulted — while
+     `loading` and `failed` entries skip the call (single-model mode can
+     wait on an in-progress load). No request uses `autoload=true`.
+
+   Responses go through the whitelist parse (§3.2) → `ModelProps | null`.
+   Any per-model failure → `null`; no retry within the poll; one warn
+   logged as `status + error.message` only (§3.2). For llama.cpp the
+   projection's `effortLevels` come straight from the response's
+   `reasoning_effort_levels` (b11944 and later, §3.2) — empty on older
+   builds or when the capability is off; Basalt instead keeps its
+   effort tiers on the entry from the model list (§3.5, §6.2).
 4. **Props cache** (option `propsCache`, default on). The persisted
    cache (`"props-cache"` in `ctx.storage`, shape
    `{ <model-id>: { at, props, ctxSize } }` where `props` is the
@@ -678,17 +780,17 @@ runs.
      `--parallel > 1` splits it per slot — so comparing the two would
      evict healthy entries on every poll and churn storage. Router-only
      input — the guard is **inert when `status.args` is absent** on both
-     sides (plain servers, §3.4; there a model swap changes the id and
-     eviction handles it). The guard is cheap and re-cached on the next
-     load.
+     sides (plain llama.cpp servers, §3.4, and Basalt, whose rows have no
+     args; there a model swap changes the id and eviction handles it).
+     The guard is cheap and re-cached on the next load.
    - Persist to `ctx.storage` only when dirty. The pure merge/evict/
      validate helpers live in `props.ts` (unit-tested); the `ctx.storage`
      plumbing is in `index.ts`.
 5. **Map.** Each entry → `Model.Info` via `map.ts` with props =
-   **fresh ▸ validated cached entry ▸ `null`** (§6), then append the
-   resolved aliases (§6.3). Mapping is source-agnostic — it cannot tell
-   fresh from cached (deliberate: option changes re-apply to cached
-   values on the next poll).
+   **fresh ▸ validated cached entry ▸ `null`** and the active engine
+   profile (§6), then append the resolved aliases (§6.3). Mapping is
+   source-agnostic — it cannot tell fresh from cached (deliberate:
+   option changes re-apply to cached values on the next poll).
 6. **Hash.** `canonicalHash` over the per-model projection
    `[id, name, limit, capabilities, variants, enabled]` (array sorted by
    `id`), stable JSON stringify. The jinja template is gone by
@@ -717,20 +819,27 @@ runs.
       connect and every reconnect (backoff 1 s → 60 s) run one catch-up
       refresh.
 
-    Plain servers (no `/models/sse` route) and `sse: false` → timer only.
+    Plain llama.cpp servers (no `/models/sse` route), Basalt (engine
+    profile marks SSE unsupported, so no attempt is made), and `sse:
+    false` → timer only.
 
-**Churn profile.** Rebuilds track actual state changes, not polls. The
-load-side flip is the first poll that sees a preset `loaded` with no
-cache entry — props succeed in that same poll, so the auto-derived
-variants and props-derived modalities appear (one hash change, one
-rebuild) and the cache is seeded. Sleep and full unload then cause **no**
-inventory change: the cached projection yields the same derived values,
-so the hash is stable (the cache also keeps props-only details alive,
-e.g. the `video` input modality that the router's `/models`
-`input_modalities` omits). Preset removal is one rebuild (the entry
-disappears) plus the cache eviction from step 4. A plain-server model
-swap (new GGUF → new id) is the same: one rebuild + eviction, then the
-new id's first-load rebuild.
+**Churn profile.** Rebuilds track actual state changes, not polls. For
+llama.cpp, the load-side flip is the first poll that sees a preset
+`loaded` with no cache entry — props succeed in that same poll, so the
+auto-derived variants and props-derived modalities appear (one hash
+change, one rebuild) and the cache is seeded. Sleep and full unload then
+cause **no** inventory change: the cached projection yields the same
+derived values, so the hash is stable (the cache also keeps props-only
+details alive, e.g. the `video` input modality that the router's
+`/models` `input_modalities` omits). Preset removal is one rebuild (the
+entry disappears) plus the cache eviction from step 4. A plain-server
+model swap (new GGUF → new id) is the same: one rebuild + eviction, then
+the new id's first-load rebuild. For Basalt with its opt-in lazy loading
+enabled, list-level reasoning tiers and props are available for loaded
+and unloaded rows, so a load-state flip between `loaded` and `unloaded`
+generally causes no inventory change once props and tiers are present;
+list membership changes, capability/context changes, or a row
+entering/leaving the `failed` policy state are the rebuild triggers.
 
 ## 6. Mapping to `Model.Info`
 
@@ -761,31 +870,46 @@ Every `Model.Info` property is either derived or explicitly left unset:
 | `cost` *(required)* | `[]` — local service, no cost model |
 | `status` | `"active"` — the plugin never reports other states (unloaded is expressed via `enabled`, §6.4) |
 | `enabled` | §6.4 (unloaded-model policy: `includeUnloaded` / `disableUnloaded`) |
-| `limit.context` *(required)* | `o.limit.context` ?? `p.n_ctx` (if props) ?? `--ctx-size` parsed from `e.status.args` *(router-only link; skipped when absent — §3.4)* ?? `e.meta?.n_ctx` *(plain entries always; router entries only while the child runs — reached when props are absent, where it beats the default)* ?? `defaults.limit.context` (160000). If both exist and disagree, props win outright — the server may pad the context up to a multiple of 256 or split it per slot under `--parallel`, so a divergence is expected, deterministic, and not actionable; **no warning is logged** for it (cached entries with a padded or per-slot `n_ctx` reach this link too — the §5 step 4 guard compares args to args and keeps such entries) |
+| `limit.context` *(required)* | `o.limit.context` ?? `p.n_ctx` (if props) ?? `--ctx-size` parsed from `e.status.args` *(llama.cpp router-only link; skipped when absent — §3.4)* ?? `e.meta?.n_ctx` *(llama.cpp plain entries and Basalt entries always; llama.cpp router entries only while the child runs — reached when props are absent, where it beats the default)* ?? `defaults.limit.context` (160000). If both exist and disagree, props win outright — the server may pad the context up to a multiple of 256 or split it per slot under `--parallel`, so a divergence is expected, deterministic, and not actionable; **no warning is logged** for it (cached entries with a padded or per-slot `n_ctx` reach this link too — the §5 step 4 guard compares args to args and keeps such entries) |
 | `limit.output` *(required)* | `o.limit.output` ?? `defaults.limit.output` (32768) — props `max_tokens`/`n_predict` are −1 (unlimited) and unusable |
-| `capabilities.tools` | `o.capabilities?.tools` ?? `p.caps.supports_tools` (if props) ?? `defaults.capabilities.tools` (true) |
+| `capabilities.tools` | `o.capabilities?.tools` ?? `(p.caps.supports_tools \|\| p.caps.supports_tool_calls)` (if props; the parse boundary normalizes either tool-support flag into `caps.supports_tools` too) ?? `defaults.capabilities.tools` (true) |
 | `capabilities.input` | `p.modalities` mapped (always `text`; `vision`→`image`, `video`→`video`, `audio`→`audio`) ?? `e.architecture.input_modalities` (validated subset of known media types) ?? `defaults.capabilities.input` (["text"]) |
-| `capabilities.output` | `e.architecture.output_modalities` *(router-only field; plain servers fall through)* ?? `defaults.capabilities.output` (["text"]) — llama.cpp models are text-output in practice |
+| `capabilities.output` | `e.architecture.output_modalities` *(llama.cpp router and Basalt; plain llama.cpp servers fall through)* ?? `defaults.capabilities.output` (["text"]) — the supported services are text-output in practice |
 | `settings` *(optional)* | **not set** — `/props` `default_generation_settings.params` is the *server-wide* sampling defaults, not a per-model authoritative limit (and its output-limit values are −1/unlimited); generation parameters stay under OpenCode's own model settings |
-| `headers` *(optional)* | **not set** — llama.cpp servers expose no per-model auth; network-level auth belongs outside the provider |
+| `headers` *(optional)* | **not set** — the services expose no per-model auth; network-level auth belongs outside the provider |
 | `body` *(optional)* | **not set** — a static per-model body would conflict with the per-variant `chat_template_kwargs` settings; nothing else to inject |
-| `package` *(optional)* | **not set** — local llama.cpp presets have no package identity |
+| `package` *(optional)* | **not set** — local service models have no package identity |
 | `family` *(optional)* | **not set** — `/models` `architecture` is the modalities object only (no family string) and `Model.Family` is a branded value; parsing a family from the id prefix would be deployment-specific guessing |
 
 ### 6.2 Variant derivation
 
-Derived only when props are available (fresh or cached) and `autoVariants`
-is on; every emitted setting is a plain constant built by the plugin —
-never taken from the template.
+Derived when `autoVariants` is on and the engine profile supplies a
+**variant source** for this entry; every emitted setting is a plain
+constant built by the plugin — never taken from the template. The
+profile decides where the source comes from:
 
-**Effort variants** come from the service's own verdict, not from
-template analysis. The props parse reads
-`chat_template_caps.reasoning_effort_levels` (b11944 and later, §3.2)
-into the projection's `effortLevels` — the levels the template renders
-distinctly, in the server's canonical lowest-to-highest order, alias
-classes already collapsed to their canonical level — gated on
-`caps.supports_reasoning_effort` (a template without the capability
-carries no levels either). One variant per level, in that order:
+- **llama.cpp:** props (fresh or cached) supply the source — effort
+  levels from `chat_template_caps.reasoning_effort_levels` (b11944 and
+  later, §3.2), gated on `caps.supports_reasoning_effort`, and the
+  thinking-off signal from the bounded template presence check
+  (`hasEnableThinking`). No props means no source, so those entries
+  fall to `defaults.variants`. Older builds have no
+  `reasoning_effort_levels` and the plugin performs no template
+  analysis to recover it: those models get **no effort variants**,
+  everything else unchanged (literal presence in the jinja is not
+  support — a template can quote a level as a deprecated alias and
+  *raise* on it, §3.2).
+- **Basalt:** the model list supplies the source — the row's
+  normalized `reasoning.effortLevels` (from `supported_efforts`,
+  reversed from the service's highest-first order to lowest-first,
+  deduplicated) and the off signal from an explicit `"none"` tier.
+  The template text is never consulted for Basalt's `no-think`; with no
+  list-level reasoning (or no `"none"` tier) there is no off variant,
+  and props never override the list tiers. List-level tiers remain
+  available whether or not props were fetched or cached.
+
+**Effort variants:** one variant per level in the source's
+lowest-to-highest order:
 
 ```jsonc
 { "id": <level>,
@@ -793,28 +917,26 @@ carries no levels either). One variant per level, in that order:
                                           "reasoning_effort": <level> } } }
 ```
 
-- **Older builds** (before b11944) have no such field, and the plugin
-  performs no template analysis to recover it: those models get **no
-  effort variants**, everything else unchanged (literal presence in the
-  jinja is not support — a template can quote a level as a deprecated
-  alias and *raise* on it, §3.2).
 - **`variantReasoningEfforts`**, when set, further restricts the emitted
-  set to that list (intersected with what the service reports).
+  set to that list (intersected with what the engine source reports).
 - **`no-think` variant:** if `noThinkVariant` (default true) and the
-  template mentions `enable_thinking` (the one bounded signal the parse
-  still reads in place, §3.2), append
+  source advertises a thinking-off mode, append
   `{ "id": "no-think", "settings": { "chat_template_kwargs":
-  { "enable_thinking": false } } }`.
-- **No props** (never-loaded preset, or one evicted/invalidated per
-  §5 step 4) → `defaults.variants` / []. Explicit `overrides[<id>]
-  .variants` always win and work in any load state and with or without a
-  cache — that is how a curated variant set stays in effect while
-  auto-derivation serves future presets.
+  { "enable_thinking": false } } }`. On Basalt `"none"` in
+  `supported_efforts` maps here rather than to an effort id.
+- **No source** (never-loaded llama.cpp preset, one evicted/invalidated
+  per §5 step 4, or a Basalt row without list-level reasoning) →
+  `defaults.variants` / []. Explicit `overrides[<id>].variants` always
+  win and work in any load state and with or without a cache — that is
+  how a curated variant set stays in effect while auto-derivation serves
+  future presets.
 
-For the Qwen3.8 template on a b11944-and-later service this yields
-exactly `low / medium / xhigh / no-think`: the service reports
+For the Qwen3.8 template on a b11944-and-later llama.cpp service this
+yields exactly `low / medium / xhigh / no-think`: the service reports
 `reasoning_effort_levels: ["low", "medium", "xhigh"]` (`high` collapses
-into `xhigh`) and `reasoning_effort_rejected: ["minimal", "max"]`.
+into `xhigh`) and `reasoning_effort_rejected: ["minimal", "max"]`. For a
+Basalt list reporting `supported_efforts: ["xhigh", "high", "low",
+"none"]`, it yields `low / high / xhigh / no-think`.
 
 ### 6.3 Aliases and additive variants
 
@@ -837,8 +959,8 @@ Options `aliases` and `extraVariants`:
   duplicate alias key) is rejected (one error, alias skipped). An alias
   disappears automatically on the poll its target leaves the list, and
   alias entries enter the churn hash (§5 step 6) like any other entry.
-  Works in both server modes (a plain server's single model can be
-  aliased too).
+  Works across engines and server modes (a plain llama.cpp server's
+  single model can be aliased too).
 - **`extraVariants`** — the additive complement of `variants` (which
   *replaces* the derived set): base set = explicit `variants` if present,
   else the auto-derived set; `extraVariants` (variant entry shape
@@ -851,34 +973,51 @@ Options `aliases` and `extraVariants`:
 
 ### 6.4 Unloaded-model policy
 
-`includeUnloaded: true` is the default — all models selectable. A router
-with on-demand loading (`models_autoload: true`) can serve an unloaded
-preset when a chat requests it, so hiding it would lose real models.
-(On plain single-instance servers the option is inert — the single model
-is never "unloaded".) Operators who prefer strict behavior set
-`disableUnloaded: true` (visible but `enabled: false`; wins over
-`includeUnloaded: false`) or `includeUnloaded: false` (hidden; the entry
-is dropped and aliases targeting it are skipped, §6.3). Transient
-statuses (`loading`, `downloading`, `downloaded`) are *not* "unloaded"
-for this policy — they stay selectable.
+Each engine profile defines which entries count as unloaded-like for the
+model policy; `includeUnloaded` and `disableUnloaded` apply to those
+entries. `includeUnloaded: true` is the default — all models selectable.
+An engine with on-demand loading (`models_autoload: true` on a llama.cpp
+router; Basalt with its opt-in lazy loading enabled) can serve unloaded
+entries when a chat requests it, so hiding them would lose real models.
+Basalt's lazy loading is a server-side opt-in, not assumed by the
+plugin: when it is off no unloaded rows arise, and when it is on the
+default keeps them selectable. Operators who
+prefer strict behavior set `disableUnloaded: true` (visible but
+`enabled: false`; wins over `includeUnloaded: false`) or
+`includeUnloaded: false` (hidden; the entry is dropped and aliases
+targeting it are skipped, §6.3).
 
-The sleep nuance: with `--sleep-idle-seconds N`, a model that went idle
-stays `sleeping` for N seconds — still "running" for `/props` purposes
-(the router child answers; a plain server serves cached props) — so its
-props stay *fresh* through the sleep window. After a full unload (or LRU
-eviction) the persisted props cache (§8) keeps the last derived values,
-so load-state changes are invisible in the inventory: only preset
-removal (cache eviction) or repointing (cache invalidation) changes what
-an unloaded model presents.
+- **llama.cpp:** `status.value === "unloaded"` is the policy state.
+  Transient statuses (`loading`, `downloading`, `downloaded`) are not
+  "unloaded" — they stay selectable. Plain single-instance entries have
+  no status and never count as unloaded, so the option is inert there.
+- **Basalt:** `status.value === "unloaded"` and `status.value ===
+  "failed"` are the policy state. `loading` stays transient and
+  selectable. `asleep` is a separate boolean independent of load status —
+  a `loaded` row with `asleep: true` remains loaded and is not governed
+  by this policy.
+
+The sleep nuance for llama.cpp: with `--sleep-idle-seconds N`, a model
+that went idle stays `sleeping` for N seconds — still "running" for
+`/props` purposes (the router child answers; a plain server serves
+cached props) — so its props stay *fresh* through the sleep window.
+After a full unload (or LRU eviction) the persisted props cache (§8)
+keeps the last derived values, so load-state changes are invisible in
+the inventory: only preset removal (cache eviction) or repointing (cache
+invalidation) changes what an unloaded model presents. For Basalt,
+unloaded rows (present when lazy loading is enabled) fetch props as a
+metadata-only read (§3.5, §5 step 3), so derived limits/capabilities stay
+fresh while loaded or unloaded; the props cache still supplies a fallback
+when a props fetch fails.
 
 ## 7. Configuration
 
 ### 7.1 The service URL is an option
 
 The `url` option (§7.2) is the service's base URL. The root form (no
-trailing `/v1`) is canonical — llama.cpp serves `/props` and `/models/sse`
-at the root — and a trailing `/v1` is tolerated and stripped for those
-endpoints. A `providers.<id>` config entry's `settings.baseURL` wins over
+trailing `/v1`) is canonical — both engines serve `/props` at the root
+(and llama.cpp serves `/models/sse` there) — and a trailing `/v1` is
+tolerated and stripped for those endpoints. A `providers.<id>` config entry's `settings.baseURL` wins over
 the option when present, and with neither present the provider is inert
 (§9.1).
 
@@ -915,9 +1054,10 @@ opencode core):
   after the fold. The effective URL is the record's `settings.baseURL`
   first — in steady state that is the post-fold value, so a config entry
   wins — falling back to the `url` option. The record's top-level
-  `headers` are sent on every plugin request (models list, props, SSE —
-  all of which the API-key middleware covers, §3.3), and they ride on
-  OpenCode's chat requests through the same record.
+  `headers` are sent on every plugin request (models list, props, and
+  SSE where the engine supports it — all of which the API-key middleware
+  covers, §3.3), and they ride on OpenCode's chat requests through the
+  same record.
 
 **Startup window.** The activation stages are not strictly ordered
 against the plugin's first record read: on a brand-new install — and
@@ -963,17 +1103,25 @@ the [README](../README.md). The keys with real semantics behind them
 - `url` — the service's base URL; a `providers.<id>` config entry's
   `settings.baseURL` wins over it, and with neither present the provider
   is inert (§7.1).
+- `engine` — `"auto"` (default) resolves the engine per response from
+  the `/models` row markers (Basalt rows carry `owned_by: "basalt"` or
+  a `reasoning` object; otherwise llama.cpp). `"llamacpp"` or `"basalt"`
+  forces one adapter — useful when a proxy strips markers or
+  determinism is required (§3.5).
 - `headers` — sent on the plugin's own requests and, via the provisioned
   record, on OpenCode's chat requests too (§7.1).
-- `sse` / `refreshMs` — the trigger pair: with SSE active, events drive
-  refreshes and the poll is the staleness-bounding safety net (the stream
-  has no keepalive, §3.3); on plain servers or with `sse: false` the poll
-  is the sole trigger. Raise `refreshMs` to cut steady-state traffic once
-  SSE is proven on a network.
-- `propsForUnloaded` — `"never"` (default) keeps the plugin read-only;
-  `"autoload"` makes the router load unloaded presets for their props,
-  which can LRU-evict the active model at `max_instances` — use only
-  knowingly (§3.2).
+- `sse` / `refreshMs` — the trigger pair: with SSE active on a
+  llama.cpp router, events drive refreshes and the poll is the
+  staleness-bounding safety net (the stream has no keepalive, §3.3); on
+  plain llama.cpp servers, Basalt (no SSE endpoint), or with `sse: false`
+  the poll is the sole trigger. Raise `refreshMs` to cut steady-state
+  traffic once SSE is proven on a network.
+- `propsForUnloaded` — llama.cpp routers only. `"never"` (default) keeps
+  the plugin read-only; `"autoload"` makes the router load unloaded
+  presets for their props, which can LRU-evict the active model at
+  `max_instances` — use only knowingly (§3.2). Basalt fetches props for
+  loaded and unloaded rows as a metadata-only read with autoload off
+  regardless of this option (§3.5).
 - `propsCache` — persistence of the last-known props projection so
   unloaded models keep their derived values (§8); `false` sends them
   back to defaults on every poll.
@@ -987,7 +1135,8 @@ the [README](../README.md). The keys with real semantics behind them
   own name, and the Hugging Face cache layout names those
   `models--<org>--<repo>`.
 - `autoVariants` / `variantReasoningEfforts` / `noThinkVariant` — the
-  variant-derivation knobs of §6.2.
+  variant-derivation knobs of §6.2 (engine source per profile: llama.cpp
+  props fields, Basalt list-level tiers).
 
 ### 7.3 Installation mechanics
 
@@ -1028,8 +1177,9 @@ unloaded model still carries its previously derived limits,
 capabilities, modalities, and variants (§6.4). Fresh props always win;
 entries are evicted when the id disappears from `/models` and invalidated
 when the cached `n_ctx` no longer matches the model's `--ctx-size` arg
-(preset repointed) — the cache can never grow unbounded. The serialized
-cache contains only scalars: numbers, booleans, and the bounded
+(preset repointed; inert on Basalt rows, which carry no args) — the cache
+can never grow unbounded. The serialized cache contains only scalars:
+numbers, booleans, and the bounded
 effort-level name set — never the template (§3.2).
 
 **Canonical hash.** Change detection is `sha256(stableStringify(sorted
@@ -1065,7 +1215,7 @@ inventory.** Every failure path logs and degrades:
 | `GET /models` fails (network, timeout, HTTP, bad shape) | one warn; last-good inventory kept; never publishes an empty list on a failed fetch |
 | per-model `GET /props` fails | `null` for that model; the §6.1 fallback chain (cache → args/meta → defaults) applies; never aborts the refresh; logged as `HTTP <status>: <error.message>` only (§3.2) |
 | `ctx.storage` get/set fails | one warn; the in-memory state continues (degraded to no persistence for that operation) |
-| SSE connect 404/405 | one warn; SSE disabled for that provider's life (polling continues) |
+| SSE connect 404/405 | one warn; SSE disabled for that provider's life (polling continues); engines with `supportsSse: false` (Basalt) make no attempt and log nothing |
 | SSE connect/transient failure | one warn; retry with backoff 1 s → 60 s |
 | SSE stream end (clean or error) | one warn; reconnect with backoff + catch-up refresh |
 | refresh throws (unexpected) | one error log; in-flight state reset; the next trigger retries |

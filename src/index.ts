@@ -1,8 +1,9 @@
 /**
  * llama-sync — OpenCode V2 plugin: dynamic model inventory for one or more
- * llama.cpp providers (router or plain single-instance server) driven by
- * GET /models (+ GET /props for capabilities) with router SSE for change
- * detection. One plugin entry manages every provider in its options map.
+ * OpenAI-compatible inference providers (llama.cpp router/plain servers and
+ * Basalt) driven by GET /models (+ GET /props for capabilities), with SSE
+ * for engines that expose it and polling otherwise. One plugin entry
+ * manages every provider in its options map.
  *
  * The plugin also provisions each provider's record — the
  * OpenAI-compatible package, an enabled activation, and the service
@@ -41,8 +42,10 @@ import {
   fetchModels,
   propsCall,
   isRecord,
+  type EngineKind,
   type ModelEntry,
 } from "./discover.js";
+import { getEngine } from "./engines/index.js";
 import { canonicalHash } from "./hash.js";
 import {
   buildInventory,
@@ -225,6 +228,7 @@ function createProviderRuntime(
   // --- refresh -------------------------------------------------------------
   let inFlight = false;
   let pendingRefresh = false;
+  let activeEngine: EngineKind = opts.engine === "auto" ? "llamacpp" : opts.engine;
 
   const refresh = async (): Promise<void> => {
     if (inFlight) {
@@ -252,12 +256,13 @@ function createProviderRuntime(
       //    excluded id is absent for the rest of the refresh — no props
       //    call, no props-cache entry, stale cache entries evict)
       const listUrl = joinUrl(prov.baseURL, opts.modelsPath);
-      const fetched = await fetchModels(listUrl, prov.headers, opts.timeoutMs);
+      const fetched = await fetchModels(listUrl, prov.headers, opts.timeoutMs, opts.engine);
       if (fetched === null) {
         warn(`GET ${listUrl} failed; keeping last good inventory`);
         return;
       }
-      const entries = filterExcluded(fetched, opts.excludeModels);
+      activeEngine = fetched.engine;
+      const entries = filterExcluded(fetched.entries, opts.excludeModels);
 
       // 2. props for eligible entries (concurrency 2)
       const root = rootUrl(prov.baseURL);
@@ -265,7 +270,7 @@ function createProviderRuntime(
       const freshProps = new Map<string, ModelProps>();
       const calls: { entry: ModelEntry; url: string }[] = [];
       for (const e of entries) {
-        const call = propsCall(e, opts);
+        const call = propsCall(e, opts, activeEngine);
         if (!call) continue;
         const autoload = call.autoload ? "true" : "false";
         calls.push({
@@ -311,7 +316,7 @@ function createProviderRuntime(
         const p = selectProps(e.id, freshProps, cache);
         if (p) propsFor.set(e.id, p);
       }
-      const models = buildInventory(entries, propsFor, opts, dctx);
+      const models = buildInventory(entries, propsFor, opts, dctx, activeEngine);
       const hash = canonicalHash(models);
       if (hash === lastHash) return;
       lastHash = hash;
@@ -347,6 +352,7 @@ function createProviderRuntime(
 
   const sseConnect = async (): Promise<void> => {
     if (sseClosed) return;
+    if (!getEngine(activeEngine).supportsSse) return;
     const prov = await readProvider();
     if (!prov) {
       // No URL yet: the stream never opened, so no "closed" warning — the

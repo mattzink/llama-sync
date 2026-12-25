@@ -8,13 +8,12 @@
  * none of it can reach storage, the inventory, logs, or error messages.
  *
  * The reasoning-effort variant levels come from the service itself:
- * `chat_template_caps.reasoning_effort_levels` on current builds — the
- * levels the template renders distinctly, lowest to highest, a class of
- * levels sharing a render collapsing to its highest member, levels the
- * template raises on excluded (the server computes the field with its
- * own render probe). Older builds have no such field, and templates
- * without the capability carry none either: both parse to an empty set
- * — no effort variants, everything else unaffected.
+ * llama.cpp exposes `chat_template_caps.reasoning_effort_levels` on current
+ * builds (the levels the template renders distinctly, lowest to highest).
+ * Older builds and engines that report tiers on the model list instead
+ * (Basalt via the model list's `reasoning.supported_efforts`) parse to an
+ * empty set here — no effort variants from props, everything else
+ * unaffected.
  *
  * Also holds the pure props-cache merge/evict/validate helpers; the
  * ctx.storage plumbing lives in index.ts.
@@ -85,6 +84,9 @@ function parseCaps(v: unknown): ChatTemplateCaps {
   const src = isRecord(v) ? v : {};
   const caps = {} as ChatTemplateCaps;
   for (const k of CAP_KEYS) caps[k] = src[k] === true;
+  // Tool support is reported under either legacy flag depending on the
+  // engine/version: either one being true means tools are supported.
+  if (caps.supports_tool_calls) caps.supports_tools = true;
   return caps;
 }
 

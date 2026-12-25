@@ -8,6 +8,7 @@ import {
   isRunningStatus,
   isUnloadedStatus,
   parseModelsList,
+  parseModelsResponse,
   propsCall,
   type ModelEntry,
 } from "../discover.js";
@@ -110,6 +111,60 @@ describe("parseModelsList: plain single-instance shape", () => {
   });
 });
 
+describe("parseModelsList: Basalt shape", () => {
+  const result = () => parseModelsResponse(fixture("basalt-models.json"))!;
+
+  it("auto-detects Basalt from row markers and keeps the normalized projection", () => {
+    const parsed = result();
+    expect(parsed.engine).toBe("basalt");
+    const think = parsed.entries.find((e) => e.id === "basalt-think-27b")!;
+    expect(think.status).toEqual({ value: "unloaded", args: [] });
+    expect(think.meta?.n_ctx).toBe(131072);
+    expect(think.architecture).toEqual({ input_modalities: ["text", "image"], output_modalities: ["text"] });
+    expect(think.asleep).toBe(false);
+    expect(think.reasoning).toEqual({
+      effortLevels: ["low", "high", "xhigh"],
+      supportsThinkingOff: true,
+    });
+  });
+
+  it("distinguishes asleep, loaded, loading, and failed rows", () => {
+    const entries = result().entries;
+    expect(entries.map((e) => [e.id, e.status?.value, e.asleep])).toEqual([
+      ["basalt-think-27b", "unloaded", false],
+      ["basalt-asleep-13b", "loaded", true],
+      ["basalt-loading-7b", "loading", false],
+      ["basalt-failed-3b", "failed", false],
+    ]);
+    expect(entries.find((e) => e.id === "basalt-loading-7b")!.reasoning).toEqual({
+      effortLevels: ["low", "high"],
+      supportsThinkingOff: false,
+    });
+  });
+
+  it("explicit engine overrides marker detection", () => {
+    const forced = parseModelsResponse(fixture("basalt-models.json"), "llamacpp")!;
+    expect(forced.engine).toBe("llamacpp");
+    expect(forced.entries[0]!.reasoning).toBeUndefined();
+    expect(forced.entries[0]!.asleep).toBeUndefined();
+    const stripped = {
+      data: [{ id: "basalt-via-proxy", owned_by: "proxy", status: { value: "unloaded" }, reasoning: { supported_efforts: ["high", "none"] } }],
+    };
+    expect(parseModelsResponse(stripped, "auto")!.engine).toBe("basalt");
+    expect(parseModelsResponse({ data: [{ id: "x", status: { value: "loaded" } }] }, "auto")!.engine).toBe("llamacpp");
+    expect(parseModelsResponse({ data: [] }, "auto")!.engine).toBe("llamacpp");
+  });
+
+  it("drops Basalt verbose fields and the top-level models duplicate", () => {
+    const serialized = JSON.stringify(parseModelsList(fixture("basalt-models.json")));
+    expect(serialized).not.toContain("fixture-card");
+    expect(serialized).not.toContain("fixture-model-path");
+    expect(serialized).not.toContain("fixture load failure");
+    expect(serialized).not.toContain("default_effort");
+    expect(serialized).not.toContain("top-level-ignored");
+  });
+});
+
 describe("status classification (all six b11277 values + missing)", () => {
   const values = ["downloading", "downloaded", "unloaded", "loading", "loaded", "sleeping"] as const;
 
@@ -146,6 +201,36 @@ describe("status classification (all six b11277 values + missing)", () => {
   });
 });
 
+describe("Basalt status classification and props eligibility", () => {
+  const basalt = (value: string): ModelEntry => entry({ id: "m", status: { value, args: [] } });
+
+  it("loaded and unloaded are props-safe (autoload always false, policy ignored)", () => {
+    for (const value of ["loaded", "unloaded"]) {
+      for (const policy of ["never", "autoload"] as const) {
+        expect(propsCall(basalt(value), { propsForUnloaded: policy }, "basalt")).toEqual({ autoload: false });
+      }
+    }
+  });
+
+  it("loading and failed skip props calls", () => {
+    for (const value of ["loading", "failed"]) {
+      expect(propsCall(basalt(value), { propsForUnloaded: "never" }, "basalt")).toBeNull();
+      expect(propsCall(basalt(value), { propsForUnloaded: "autoload" }, "basalt")).toBeNull();
+    }
+  });
+
+  it("failed counts as unloaded-like for include/disable policy; asleep stays loaded", () => {
+    expect(isUnloadedStatus(basalt("unloaded"), "basalt")).toBe(true);
+    expect(isUnloadedStatus(basalt("failed"), "basalt")).toBe(true);
+    expect(isUnloadedStatus(basalt("loaded"), "basalt")).toBe(false);
+    expect(isRunningStatus(basalt("loaded"), "basalt")).toBe(true);
+    expect(isRunningStatus(basalt("loading"), "basalt")).toBe(false);
+    expect(isRunningStatus(basalt("failed"), "basalt")).toBe(false);
+    expect(entry({ id: "m", asleep: true, status: { value: "loaded", args: [] } }).asleep).toBe(true);
+    expect(isUnloadedStatus(entry({ id: "m", asleep: true, status: { value: "loaded", args: [] } }), "basalt")).toBe(false);
+  });
+});
+
 describe("ctxSizeFromArgs", () => {
   it("parses --ctx-size <n>", () => {
     expect(ctxSizeFromArgs(["--alias", "x", "--ctx-size", "160000", "--tmpdir", "/t"])).toBe(160000);
@@ -167,20 +252,23 @@ describe("fetchHttp / fetchModels (injected fetch)", () => {
     )) as unknown as typeof fetch;
   }
 
-  it("fetchModels parses a 200 body", async () => {
+  it("fetchModels parses a 200 body and resolves the engine", async () => {
     const f = stubFetch(() => new Response(JSON.stringify(fixture("router-models.json")), { status: 200 }));
-    const list = await fetchModels("http://x/models", {}, 1000, f);
-    expect(list!.length).toBe(4);
+    const result = await fetchModels("http://x/models", {}, 1000, "auto", f);
+    expect(result!.engine).toBe("llamacpp");
+    expect(result!.entries.length).toBe(4);
     expect(f).toHaveBeenCalledTimes(1);
+    const basalt = await fetchModels("http://x/models", {}, 1000, "auto", stubFetch(() => new Response(JSON.stringify(fixture("basalt-models.json")), { status: 200 })));
+    expect(basalt!.engine).toBe("basalt");
   });
 
   it("HTTP error → null; network error → null; non-JSON body → null", async () => {
-    expect(await fetchModels("http://x", {}, 1000, stubFetch(() => new Response("err", { status: 500 })))).toBeNull();
+    expect(await fetchModels("http://x", {}, 1000, "auto", stubFetch(() => new Response("err", { status: 500 })))).toBeNull();
     const thrower = vi.fn(async () => {
       throw new Error("boom");
     });
-    expect(await fetchModels("http://x", {}, 1000, thrower as unknown as typeof fetch)).toBeNull();
-    expect(await fetchModels("http://x", {}, 1000, stubFetch(() => new Response("<html>nope", { status: 200 })))).toBeNull();
+    expect(await fetchModels("http://x", {}, 1000, "auto", thrower as unknown as typeof fetch)).toBeNull();
+    expect(await fetchModels("http://x", {}, 1000, "auto", stubFetch(() => new Response("<html>nope", { status: 200 })))).toBeNull();
   });
 
   it("timeout aborts the request (status 0)", async () => {

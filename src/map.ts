@@ -17,7 +17,9 @@
  */
 
 import { Model, Provider } from "@opencode/plugin";
-import { ctxSizeFromArgs, isUnloadedStatus, type ModelEntry } from "./discover.js";
+import { ctxSizeFromArgs, type EngineKind, type ModelEntry } from "./discover.js";
+import { getEngine } from "./engines/index.js";
+import type { VariantSource } from "./engines/types.js";
 import type { ModelProps, PropsCache } from "./props.js";
 import type { ModelOverride, Options, VariantInput } from "./options.js";
 
@@ -146,27 +148,26 @@ function knownTypes(modalities: readonly string[]): string[] {
 }
 
 /**
- * Auto-derived variants from a props projection:
- * one effort variant per level in `effortLevels` (the service's own
- * render-class levels, in the server's canonical order — lowest to
- * highest, alias classes collapsed), optionally restricted by
- * `variantReasoningEfforts`, plus the `no-think` variant when the template
- * supports `enable_thinking`. Every emitted setting is a plain constant —
- * never taken from the template.
+ * Auto-derived variants from a normalized engine source: one effort variant
+ * per level in `effortLevels` (canonical lowest-to-highest order, excluding
+ * the off tier), optionally restricted by `variantReasoningEfforts`, plus
+ * the `no-think` variant when the engine source reports a thinking-off
+ * mode. Every emitted setting is a plain constant — never taken from the
+ * template.
  */
-export function deriveVariants(p: ModelProps, options: Options): VariantInput[] {
+export function deriveVariants(source: VariantSource, options: Options): VariantInput[] {
   const out: VariantInput[] = [];
-  if (p.caps.supports_reasoning_effort) {
-    const restriction = options.variantReasoningEfforts;
-    const levels = restriction ? p.effortLevels.filter((l) => restriction.includes(l)) : p.effortLevels;
-    for (const level of levels) {
-      out.push({
-        id: level,
-        settings: { chat_template_kwargs: { enable_thinking: true, reasoning_effort: level } },
-      });
-    }
+  const restriction = options.variantReasoningEfforts;
+  const levels = restriction
+    ? source.effortLevels.filter((level) => restriction.includes(level))
+    : source.effortLevels;
+  for (const level of levels) {
+    out.push({
+      id: level,
+      settings: { chat_template_kwargs: { enable_thinking: true, reasoning_effort: level } },
+    });
   }
-  if (options.noThinkVariant && p.hasEnableThinking) {
+  if (options.noThinkVariant && source.supportsOff) {
     out.push({ id: "no-think", settings: { chat_template_kwargs: { enable_thinking: false } } });
   }
   return out;
@@ -249,9 +250,11 @@ export function deriveModel(
   options: Options,
   override: ModelOverride | undefined,
   alias?: AliasInfo,
+  engine: EngineKind = "llamacpp",
 ): Model.Info | null {
   const d = options.defaults;
-  if (!alias && isUnloadedStatus(e) && !options.includeUnloaded) return null;
+  const profile = getEngine(engine);
+  if (!alias && profile.isUnloaded(e) && !options.includeUnloaded) return null;
 
   // limit.context: override ▸ props n_ctx ▸ --ctx-size (router-only) ▸
   // meta.n_ctx ▸ defaults. Props win outright: the runtime value
@@ -275,7 +278,9 @@ export function deriveModel(
   const output = override?.limit?.output ?? d.limit.output;
 
   // capabilities
-  const tools = override?.capabilities?.tools ?? (p ? p.caps.supports_tools : d.capabilities.tools);
+  const tools =
+    override?.capabilities?.tools ??
+    (p ? p.caps.supports_tools || p.caps.supports_tool_calls : d.capabilities.tools);
   let input: string[] | null = null;
   if (override?.capabilities?.input) {
     input = [...override.capabilities.input];
@@ -304,15 +309,20 @@ export function deriveModel(
   }
   if (outputModalities === null) outputModalities = [...d.capabilities.output];
 
-  // variants: explicit ▸ auto-derived (autoVariants && props) ▸ defaults;
-  // extraVariants merged in either way.
+  // variants: explicit ▸ auto-derived (autoVariants && engine source) ▸
+  // defaults; extraVariants merged in either way.
+  const variantSource = profile.variantSource(e, p);
   const baseVariants: VariantInput[] =
-    override?.variants ?? (options.autoVariants && p ? deriveVariants(p, options) : [...d.variants]);
+    override?.variants ??
+    (options.autoVariants && variantSource
+      ? deriveVariants(variantSource, options)
+      : [...d.variants]);
   const variants = mergeExtras(baseVariants, override?.extraVariants);
 
   // enabled: override wins when explicit (both true and false);
-  // unloaded policy applies to status "unloaded" only (transient states stay
-  // selectable); aliases inherit the target's effective enabled.
+  // unloaded policy applies to engine-defined unloaded-like states only
+  // (transient states stay selectable); aliases inherit the target's
+  // effective enabled.
   let enabled: boolean;
   if (override?.disabled === true) {
     enabled = false;
@@ -321,7 +331,7 @@ export function deriveModel(
   } else if (alias) {
     enabled = alias.inheritedEnabled;
   } else {
-    enabled = !(isUnloadedStatus(e) && options.disableUnloaded);
+    enabled = !(profile.isUnloaded(e) && options.disableUnloaded);
   }
 
   return buildModel({
@@ -363,11 +373,12 @@ export function buildInventory(
   props: ReadonlyMap<string, ModelProps>,
   options: Options,
   ctx: DeriveContext,
+  engine: EngineKind = "llamacpp",
 ): Model.Info[] {
   const models: Model.Info[] = [];
   const mapped = new Map<string, { entry: ModelEntry; info: Model.Info }>();
   for (const e of entries) {
-    const info = deriveModel(e, props.get(e.id) ?? null, options, options.overrides[e.id]);
+    const info = deriveModel(e, props.get(e.id) ?? null, options, options.overrides[e.id], undefined, engine);
     if (info) {
       models.push(info);
       mapped.set(e.id, { entry: e, info });
@@ -385,10 +396,14 @@ export function buildInventory(
       continue;
     }
     const ovr = typeof spec === "string" ? undefined : spec;
-    const info = deriveModel(target.entry, props.get(targetId) ?? null, options, ovr, {
-      catalogId: aliasKey,
-      inheritedEnabled: target.info.enabled,
-    });
+    const info = deriveModel(
+      target.entry,
+      props.get(targetId) ?? null,
+      options,
+      ovr,
+      { catalogId: aliasKey, inheritedEnabled: target.info.enabled },
+      engine,
+    );
     if (info) models.push(info);
   }
   return models;

@@ -1,38 +1,41 @@
 # llama-sync
 
 OpenCode V2 plugin that keeps a **live model inventory** for one or more
-llama.cpp providers: one entry watches each configured `llama-server`
-(router or single-instance) over its management endpoints and publishes
-the models — with correct limits, capabilities, and thinking/reasoning
-**variants** — to OpenCode automatically. Add a preset on the service
-and it appears in `/models` without touching `opencode.jsonc`.
+OpenAI-compatible inference providers — llama.cpp (`llama-server` router
+or single-instance) and Basalt. One entry watches each configured service
+over its management endpoints and publishes the models — with correct
+limits, capabilities, and thinking/reasoning **variants** — to OpenCode
+automatically. Add a preset on the service and it appears in `/models`
+without touching `opencode.jsonc`.
 
 OpenCode's built-in model discovery covers only Ollama, LM Studio, and
 vLLM; for any other OpenAI-compatible runtime its documentation
 prescribes the custom-provider recipe with models listed by hand. This
-plugin is the llama.cpp version of that recipe, and it stays current
-while the service changes.
+plugin is the llama.cpp/Basalt version of that recipe, and it stays
+current while the service changes.
 
 ## What you get
 
 - **Dynamic inventory** — the provider's model list comes from the
   service's `GET /models`, fetched at startup and refreshed on service
-  events (router SSE) and by a periodic safety-net poll. A preset added
-  or removed on the service appears or disappears in `/models` within
-  one refresh cycle — no restart, no config edit.
+  events (llama.cpp router SSE) and by a periodic safety-net poll. A
+  preset added or removed on the service appears or disappears in
+  `/models` within one refresh cycle — no restart, no config edit.
+  Basalt has no event stream, so its refresh is poll-driven.
 - **Per-model config out of `opencode.jsonc`** — display names, limits,
   capabilities, and variants live in versioned plugin options
   (`overrides` / `aliases` / `defaults`), not the global config.
-- **Template-derived model knowledge** — per-model capability flags,
-  context limits, modalities, and thinking/reasoning **variants** come
-  from `GET /props`, so a model whose chat template supports
-  `reasoning_effort` gets a variant per level the service reports it
-  maps (the structured fields, b11944 and later — older builds simply
-  get no effort variants).
+- **Service-derived model knowledge** — per-model capability flags,
+  context limits, and modalities come from `GET /props`; reasoning
+  **variants** come from the service's structured effort tiers (llama.cpp
+  `/props` fields, b11944 and later, or Basalt's model-list
+  `reasoning.supported_efforts`) plus the `no-think` signal. Engines or
+  builds without effort-tier data simply get no effort variants.
 - **Read-only, non-blanking** — the plugin never causes a model to load
   and never publishes an empty list on a failed fetch; a service outage
   keeps showing the last known inventory, and the plugin never takes the
-  OpenCode server down with it.
+  OpenCode server down with it. (Basalt's `/props` for an unloaded model
+  is a metadata-only read and does not start a load.)
 
 The providers themselves need **no `opencode.jsonc` entry**: the plugin
 provisions each managed provider — the OpenAI-compatible package, an
@@ -43,24 +46,33 @@ headers). If you keep a `providers.<id>` entry for a managed provider,
 its values win per key over the provisioned ones.
 
 The service URL is the **`url` option**. The root form (no trailing
-`/v1`) is canonical — llama.cpp serves `/props` and `/models/sse` at the
-root — and a trailing `/v1` is tolerated and stripped where needed. A
-`providers.<id>` entry's `settings.baseURL` wins over the option, and
-`url` may be omitted entirely when one exists.
+`/v1`) is canonical — `/props` is served at the root on both engines
+(and llama.cpp's `/models/sse` there too) — and a trailing `/v1` is
+tolerated and stripped where needed. A `providers.<id>` entry's
+`settings.baseURL` wins over the option, and `url` may be omitted
+entirely when one exists.
 
 ## Requirements
 
 - **opencode v2** (the plugin runs *inside* the opencode server — no
   extra process).
-- **A llama.cpp service** (`llama-server`, recent build) in either mode:
-  **router mode** (multiple presets, each a child process) or a **plain
-  single-instance server** (one model). The plugin needs a build that
-  serves `GET /props` with `chat_template_caps` and the `/models`
-  `data[]` list (all recent builds); without the caps object it degrades
-  cleanly (no auto-variants, tools capability falls to the default).
-  Effort variants additionally need the structured
-  `reasoning_effort_levels` field added in b11944 — on older builds the
-  plugin runs unchanged and simply emits no effort variants.
+- **A supported inference service**, auto-detected per provider or set
+  with `engine`:
+  - **llama.cpp** (`llama-server`, recent build) in either mode:
+    **router mode** (multiple presets, each a child process) or a **plain
+    single-instance server** (one model). The plugin needs a build that
+    serves `GET /props` with `chat_template_caps` and the `/models`
+    `data[]` list (all recent builds); without the caps object it degrades
+    cleanly (no auto-variants, tools capability falls to the default).
+    Effort variants additionally need the structured
+    `reasoning_effort_levels` field added in b11944 — on older builds the
+    plugin runs unchanged and simply emits no effort variants.
+  - **Basalt** — an OpenAI-compatible server. Its lazy-loading feature is
+    opt-in and configured on the service, not by the plugin; the plugin
+    handles unloaded/failed states when they are present. It reads the
+    `/models` list, `/props` for loaded and unloaded models (metadata-only;
+    never a load trigger), and polls for change detection. Effort tiers
+    come from the model list's `reasoning.supported_efforts`.
 - Node + pnpm (via [mise](https://mise.jdx.dev)) for **development
   only**.
 
@@ -178,17 +190,20 @@ the important ones (all per provider):
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `url` | `null` | The service's base URL (http/https). The root form (no trailing `/v1`) is canonical — llama.cpp serves `/props` and `/models/sse` at the root — and a trailing `/v1` is tolerated and stripped where needed. A `providers.<id>` config entry's `settings.baseURL` wins over the option; with neither present the provider is inert (one log line after a cycle) |
+| `url` | `null` | The service's base URL (http/https). The root form (no trailing `/v1`) is canonical — `/props` is served at the root on both engines (and llama.cpp's `/models/sse` there too) — and a trailing `/v1` is tolerated and stripped where needed. A `providers.<id>` config entry's `settings.baseURL` wins over the option; with neither present the provider is inert (one log line after a cycle) |
+| `engine` | `"auto"` | Engine adapter: `"auto"` detects llama.cpp vs Basalt from the `/models` rows (`owned_by: "basalt"` / `reasoning`), falling back to llama.cpp when no marker is present. Set `"llamacpp"` or `"basalt"` explicitly when a proxy strips the markers or detection must be deterministic |
 | `headers` | `{}` | Headers sent on the plugin's own requests — and, via the provisioned provider record, on OpenCode's chat requests too. E.g. `Authorization` for a router behind `--api-key` |
-| `sse` / `refreshMs` | `true` / `30000` | The trigger pair: with SSE active, router events drive refreshes and the poll is the safety net that bounds staleness; on plain servers (or `sse: false`) the poll is the sole trigger |
-| `includeUnloaded` / `disableUnloaded` | `true` / `false` | Policy for router presets with `status.value === "unloaded"`: selectable (a service with on-demand loading can serve them), visible-but-disabled, or hidden. Inert on plain single-instance servers |
-| `excludeModels` | `"^models--"` | Discovered model names matching this regex (a JS regex source, `.test` semantics) are never registered — no props fetches, no props-cache entries, aliases targeting them are skipped. The default hides the `models--…` names the router assigns to models it discovers in the models directory rather than in the preset file (the Hugging Face cache layout `models--<org>--<repo>`); `null` disables the filter |
-| `autoVariants` | `true` | Derive thinking/reasoning variants from `GET /props` — one effort variant per level the service reports (`reasoning_effort_levels`, b11944 and later) plus `no-think` when the template supports `enable_thinking`; `variantReasoningEfforts` restricts the emitted set, `noThinkVariant` toggles `no-think` |
-| `propsForUnloaded` | `"never"` | `"never"` keeps the plugin read-only (props only for running models). `"autoload"` also fetches props for unloaded models — the router loads them on demand, which can LRU-evict the active model at `max_instances: 1`. Use only knowingly |
+| `sse` / `refreshMs` | `true` / `30000` | The trigger pair: with SSE active, llama.cpp router events drive refreshes and the poll is the safety net that bounds staleness; on plain servers, Basalt (no SSE endpoint), or with `sse: false` the poll is the sole trigger |
+| `includeUnloaded` / `disableUnloaded` | `true` / `false` | Policy for unloaded states — `status.value === "unloaded"` on llama.cpp and Basalt, plus `"failed"` on Basalt: selectable (a service with on-demand loading — llama.cpp `models_autoload: true`, or Basalt with its opt-in lazy loading enabled — can serve them), visible-but-disabled, or hidden. Basalt's `loading` stays transient/selectable and `asleep` is not unloaded; inert on plain llama.cpp single-instance servers |
+| `excludeModels` | `"^models--"` | Discovered model names matching this regex (a JS regex source, `.test` semantics) are never registered — no props fetches, no props-cache entries, aliases targeting them are skipped. The default hides the `models--…` names llama.cpp's router assigns to models it discovers in the models directory rather than in the preset file (the Hugging Face cache layout `models--<org>--<repo>`); `null` disables the filter |
+| `autoVariants` | `true` | Derive thinking/reasoning variants from the engine's tier source — llama.cpp props `reasoning_effort_levels` (b11944 and later) plus `no-think` when the template supports `enable_thinking`; Basalt list `reasoning.supported_efforts` (reversed to lowest-first) with `"none"` mapped to `no-think`. `variantReasoningEfforts` restricts effort levels, `noThinkVariant` toggles `no-think` |
+| `propsForUnloaded` | `"never"` | llama.cpp routers only. `"never"` keeps the plugin read-only (props only for running models). `"autoload"` also fetches props for unloaded models — the router loads them on demand, which can LRU-evict the active model at `max_instances: 1`. When Basalt's opt-in lazy loading is enabled, its unloaded props are metadata-only and always fetched (never with autoload) regardless of this option |
 | `propsCache` | `true` | Persist the last-known per-model projection (whitelisted scalars only) so an unloaded model keeps its previously derived values; fresh props always win |
 | `overrides` / `aliases` / `defaults` | `{}` / `{}` | Per-model overrides (keyed by model id), extra catalog entries aliasing a discovered model, and the fallback values — see [`options.example.jsonc`](options.example.jsonc) |
 
-## llama.cpp service notes
+## Service notes
+
+### llama.cpp
 
 **Router vs plain server.** Both work. Router mode additionally reports
 `status` (load state), `architecture` (input/output modalities), and
@@ -236,6 +251,30 @@ answers `/props`, so props stay fresh through the sleep window.
 inventory**, OpenCode surfaces `Model unavailable`; the plugin never
 auto-reselects.
 
+### Basalt
+
+**Lazy loading is opt-in.** Basalt's lazy-loading feature is controlled on
+the service, not enabled by the plugin. When the feature is enabled,
+`/models` can report rows with a status (`loaded`, `unloaded`, `loading`,
+or `failed`) and reasoning tiers (`reasoning.supported_efforts`, ordered
+highest-first; may include `"none"` for thinking off). The plugin
+publishes that inventory without triggering a load: `/props` for loaded
+and unloaded rows is a metadata-only read and is fetched with autoload
+off, while `loading` and `failed` rows skip props calls. `asleep` is a
+separate flag from load status — a sleeping model remains loaded and is
+not treated as unloaded.
+
+**Variants and capabilities.** Effort variants come from the list's
+`supported_efforts`, normalized to lowest-first; `"none"` becomes the
+`no-think` variant (`{ chat_template_kwargs: { enable_thinking: false }
+}`). Basalt's reduced `chat_template_caps` has no `supports_tools`;
+`supports_tool_calls: true` supplies the tools capability. The same
+`chat_template` hygiene applies: the raw template never survives the
+props parse. Basalt has no `/models/sse` endpoint, so the plugin skips
+the SSE attempt and relies on `refreshMs` polling. `failed` rows follow
+the same `includeUnloaded` / `disableUnloaded` policy as unloaded ones,
+and API-key headers work through the same `headers` option.
+
 ---
 
 *Everything below is for people who work on the plugin itself, not for
@@ -256,11 +295,13 @@ against the router and a mock router) is manual, driven by
 scratch in `--provider <id>=<baseURL>` or `--mock` mode —
 [`docs/testing.md`](docs/testing.md) §3.
 
-Source layout: `src/discover.ts` (models list), `src/props.ts`
-(whitelist props parse + cache helpers), `src/sse.ts` (frame parser,
-coalescing scheduler, backoff), `src/map.ts` (inventory construction),
-`src/options.ts`, `src/hash.ts`, `src/index.ts` (the only module that
-touches `ctx` — lifecycle wiring).
+Source layout: `src/discover.ts` (models list), `src/engines/` (one
+adapter profile per engine: detection, list-row projection, status and
+props eligibility, variant source), `src/props.ts` (whitelist props parse
++ cache helpers), `src/sse.ts` (frame parser, coalescing scheduler,
+backoff), `src/map.ts` (inventory construction), `src/options.ts`,
+`src/hash.ts`, `src/index.ts` (the only module that touches `ctx` —
+lifecycle wiring).
 The module-by-module picture is in
 [`docs/design.md`](docs/design.md) §2. Tests live in `src/test/` with
 JSON fixtures (`src/test/fixtures/`).

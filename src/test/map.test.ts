@@ -11,6 +11,7 @@ import {
   type DeriveContext,
 } from "../map.js";
 import { parseModelsList, type ModelEntry } from "../discover.js";
+import { getEngine } from "../engines/index.js";
 import { BUILTIN_PROVIDER_OPTIONS, type Options } from "../options.js";
 import { parseProps, type ModelProps } from "../props.js";
 
@@ -19,6 +20,8 @@ const fixture = (name: string): unknown =>
 
 const routerEntries = (): ModelEntry[] => parseModelsList(fixture("router-models.json"))!;
 const plainEntry = (): ModelEntry => parseModelsList(fixture("plain-models.json"))![0]!;
+const basaltEntries = (): ModelEntry[] => parseModelsList(fixture("basalt-models.json"))!;
+const basaltEntry = (id: string): ModelEntry => basaltEntries().find((e) => e.id === id)!;
 
 function dctx(): DeriveContext & { warnings: string[]; errors: string[] } {
   const warnings: string[] = [];
@@ -38,6 +41,12 @@ const qwenLegacyProps = (): ModelProps => parseProps(fixture("router-props-loade
 
 /** Plain (text-only) props with no effort support. */
 const plainProps = (): ModelProps => parseProps(fixture("plain-props.json"))!;
+
+/** Basalt props with the reduced caps object and no effort-levels field. */
+const basaltProps = (): ModelProps => parseProps(fixture("basalt-props-loaded.json"))!;
+
+/** Normalized variant source for a llama.cpp props projection. */
+const llamaSource = (p: ModelProps) => getEngine("llamacpp").variantSource(loadedEntry(), p)!;
 
 function entry(id: string, over: Partial<ModelEntry> = {}): ModelEntry {
   return { id, aliases: [], tags: [], created: 1790803842, ...over };
@@ -177,10 +186,15 @@ describe("capability mapping", () => {
     expect(deriveModel(plainEntry(), null, opts(), undefined)!.capabilities.output).toEqual(["text"]);
   });
 
-  it("tools: override ▸ props caps ▸ default", () => {
+  it("tools: override ▸ props caps ▸ default (either tool flag satisfies)", () => {
     expect(deriveModel(loadedEntry(), qwenProps(), opts(), undefined)!.capabilities.tools).toBe(true);
-    const p = { ...qwenProps(), caps: { ...qwenProps().caps, supports_tools: false } };
-    expect(deriveModel(loadedEntry(), p, opts(), undefined)!.capabilities.tools).toBe(false);
+    const callsTrue = { ...qwenProps(), caps: { ...qwenProps().caps, supports_tools: false } };
+    expect(deriveModel(loadedEntry(), callsTrue, opts(), undefined)!.capabilities.tools).toBe(true);
+    const bothFalse = {
+      ...qwenProps(),
+      caps: { ...qwenProps().caps, supports_tools: false, supports_tool_calls: false },
+    };
+    expect(deriveModel(loadedEntry(), bothFalse, opts(), undefined)!.capabilities.tools).toBe(false);
     const o = opts({ overrides: { m: { capabilities: { tools: false } } } });
     expect(deriveModel(loadedEntry(), qwenProps(), o, o.overrides["m"])!.capabilities.tools).toBe(false);
   });
@@ -221,7 +235,7 @@ describe("variant derivation", () => {
   const p = qwenProps();
 
   it("Qwen fixture → exactly low/medium/xhigh/no-think with chat_template_kwargs", () => {
-    expect(deriveVariants(p, opts())).toEqual([
+    expect(deriveVariants(llamaSource(p), opts())).toEqual([
       { id: "low", settings: { chat_template_kwargs: { enable_thinking: true, reasoning_effort: "low" } } },
       { id: "medium", settings: { chat_template_kwargs: { enable_thinking: true, reasoning_effort: "medium" } } },
       { id: "xhigh", settings: { chat_template_kwargs: { enable_thinking: true, reasoning_effort: "xhigh" } } },
@@ -231,7 +245,7 @@ describe("variant derivation", () => {
 
   it("supports_reasoning_effort false → effort suppressed, no-think still emitted", () => {
     const p2 = { ...p, caps: { ...p.caps, supports_reasoning_effort: false } };
-    expect(deriveVariants(p2, opts())).toEqual([
+    expect(deriveVariants(llamaSource(p2), opts())).toEqual([
       { id: "no-think", settings: { chat_template_kwargs: { enable_thinking: false } } },
     ]);
   });
@@ -240,13 +254,13 @@ describe("variant derivation", () => {
     const p3 = qwenLegacyProps();
     expect(p3.caps.supports_reasoning_effort).toBe(true);
     expect(p3.effortLevels).toEqual([]);
-    expect(deriveVariants(p3, opts())).toEqual([
+    expect(deriveVariants(llamaSource(p3), opts())).toEqual([
       { id: "no-think", settings: { chat_template_kwargs: { enable_thinking: false } } },
     ]);
   });
 
   it("no effort and no enable_thinking → no variants", () => {
-    expect(deriveVariants(plainProps(), opts())).toEqual([]);
+    expect(deriveVariants(llamaSource(plainProps()), opts())).toEqual([]);
   });
 
   it("autoVariants false → defaults.variants (no derivation)", () => {
@@ -261,12 +275,12 @@ describe("variant derivation", () => {
   });
 
   it("noThinkVariant false → no no-think", () => {
-    expect(deriveVariants(p, opts({ noThinkVariant: false })).map((v) => v.id)).toEqual(["low", "medium", "xhigh"]);
+    expect(deriveVariants(llamaSource(p), opts({ noThinkVariant: false })).map((v) => v.id)).toEqual(["low", "medium", "xhigh"]);
   });
 
   it("variantReasoningEfforts restricts (still intersected with the derived set)", () => {
-    expect(deriveVariants(p, opts({ variantReasoningEfforts: ["low"] })).map((v) => v.id)).toEqual(["low", "no-think"]);
-    expect(deriveVariants(p, opts({ variantReasoningEfforts: ["bogus"] })).map((v) => v.id)).toEqual(["no-think"]);
+    expect(deriveVariants(llamaSource(p), opts({ variantReasoningEfforts: ["low"] })).map((v) => v.id)).toEqual(["low", "no-think"]);
+    expect(deriveVariants(llamaSource(p), opts({ variantReasoningEfforts: ["bogus"] })).map((v) => v.id)).toEqual(["no-think"]);
   });
 
   it("explicit override variants beat auto-derivation in loaded and unloaded states", () => {
@@ -539,6 +553,99 @@ describe("cached vs fresh props: mapping is source-agnostic", () => {
     const info = deriveModel(unloadedEntry(), null, opts(), undefined);
     expect(info).not.toBeNull();
     expect(info!.limit.context).toBe(160000); // --ctx-size fallback
+  });
+});
+
+describe("Basalt inventory mapping", () => {
+  const thinkId = "basalt-think-27b";
+  const props = new Map([[thinkId, basaltProps()]]);
+
+  it("maps all rows with list-level reasoning and props-derived limits/capabilities", () => {
+    const ctx = dctx();
+    const models = buildInventory(basaltEntries(), props, opts(), ctx, "basalt");
+    expect(ctx.errors).toEqual([]);
+    expect(models.map((m) => m.id)).toEqual([
+      "basalt-think-27b",
+      "basalt-asleep-13b",
+      "basalt-loading-7b",
+      "basalt-failed-3b",
+    ]);
+    const think = models.find((m) => m.id === thinkId)!;
+    expect(think.limit.context).toBe(163840); // props n_ctx wins over list meta
+    expect(think.capabilities.input).toEqual(["text", "image", "video"]);
+    expect(think.capabilities.tools).toBe(true); // supports_tool_calls satisfies tools
+    expect(think.variants).toEqual([
+      { id: "low", settings: { chat_template_kwargs: { enable_thinking: true, reasoning_effort: "low" } } },
+      { id: "high", settings: { chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high" } } },
+      { id: "xhigh", settings: { chat_template_kwargs: { enable_thinking: true, reasoning_effort: "xhigh" } } },
+      { id: "no-think", settings: { chat_template_kwargs: { enable_thinking: false } } },
+    ]);
+    expect(think.enabled).toBe(true);
+  });
+
+  it("asleep status loaded is not unloaded; unloaded rows derive variants without props", () => {
+    const ctx = dctx();
+    const models = buildInventory(basaltEntries(), new Map(), opts(), ctx, "basalt");
+    const asleep = models.find((m) => m.id === "basalt-asleep-13b")!;
+    expect(asleep.enabled).toBe(true);
+    expect(asleep.limit.context).toBe(65536); // meta fallback while unloaded/no props
+    expect(asleep.variants.map((v) => v.id)).toEqual(["low", "medium", "no-think"]);
+    const think = models.find((m) => m.id === thinkId)!;
+    expect(think.limit.context).toBe(131072); // meta fallback
+    expect(think.variants.map((v) => v.id)).toEqual(["low", "high", "xhigh", "no-think"]);
+  });
+
+  it("failed rows obey includeUnloaded / disableUnloaded; loading stays selectable", () => {
+    const failed = basaltEntry("basalt-failed-3b");
+    const loading = basaltEntry("basalt-loading-7b");
+    expect(deriveModel(failed, null, opts(), undefined, undefined, "basalt")!.enabled).toBe(true);
+    expect(deriveModel(failed, null, opts({ includeUnloaded: false }), undefined, undefined, "basalt")).toBeNull();
+    expect(
+      deriveModel(failed, null, opts({ disableUnloaded: true }), undefined, undefined, "basalt")!.enabled,
+    ).toBe(false);
+    expect(
+      deriveModel(loading, null, opts({ disableUnloaded: true }), undefined, undefined, "basalt")!.enabled,
+    ).toBe(true);
+  });
+
+  it("list tiers without none produce no no-think even when template mentions enable_thinking", () => {
+    const loading = basaltEntry("basalt-loading-7b");
+    const p = { ...basaltProps(), hasEnableThinking: true };
+    const info = deriveModel(loading, p, opts(), undefined, undefined, "basalt")!;
+    expect(info.variants.map((v) => v.id)).toEqual(["low", "high"]);
+  });
+
+  it("template-derived enable_thinking neither adds nor duplicates Basalt no-think", () => {
+    const think = basaltEntry(thinkId);
+    const p = { ...basaltProps(), hasEnableThinking: true };
+    const withNone = deriveModel(think, p, opts(), undefined, undefined, "basalt")!;
+    expect(withNone.variants.filter((v) => v.id === "no-think")).toHaveLength(1);
+    const noReasoning = parseModelsList({
+      data: [{ id: "basalt-no-reasoning", owned_by: "basalt", status: { value: "loaded" } }],
+    })![0]!;
+    expect(deriveModel(noReasoning, p, opts(), undefined, undefined, "basalt")!.variants).toEqual([]);
+  });
+
+  it("Basalt list none maps to no-think; restrictions and toggles apply", () => {
+    const think = basaltEntry(thinkId);
+    const p = basaltProps();
+    expect(
+      deriveModel(think, p, opts({ variantReasoningEfforts: ["low", "xhigh"] }), undefined, undefined, "basalt")!
+        .variants.map((v) => v.id),
+    ).toEqual(["low", "xhigh", "no-think"]);
+    expect(
+      deriveModel(think, p, opts({ noThinkVariant: false }), undefined, undefined, "basalt")!
+        .variants.map((v) => v.id),
+    ).toEqual(["low", "high", "xhigh"]);
+  });
+
+  it("autoVariants false falls back to defaults.variants", () => {
+    const o = opts({
+      autoVariants: false,
+      defaults: { ...BUILTIN_PROVIDER_OPTIONS.defaults, variants: [{ id: "fixed" }] },
+    });
+    const info = deriveModel(basaltEntry(thinkId), null, o, undefined, undefined, "basalt")!;
+    expect(info.variants.map((v) => v.id)).toEqual(["fixed"]);
   });
 });
 

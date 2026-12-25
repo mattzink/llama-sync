@@ -197,6 +197,49 @@ describe("plain-server props (universal shape)", () => {
   });
 });
 
+describe("parseProps: Basalt reduced caps projection", () => {
+  const basalt = (): ModelProps => parseProps(fixture("basalt-props-loaded.json"))!;
+
+  it("supports_tool_calls satisfies tools even without supports_tools", () => {
+    const p = basalt();
+    const raw = fixture("basalt-props-loaded.json") as Record<string, unknown>;
+    expect((raw["chat_template_caps"] as Record<string, unknown>)["supports_tools"]).toBeUndefined();
+    expect(p.caps.supports_tools).toBe(true);
+    expect(p.caps.supports_tool_calls).toBe(true);
+    expect(p.caps.supports_parallel_tool_calls).toBe(true);
+    expect(p.caps.supports_object_arguments).toBe(false);
+    expect(p.caps.supports_reasoning_effort).toBe(true);
+    expect(p.caps.supports_preserve_reasoning).toBe(true);
+    expect(p.caps.supports_system_role).toBe(true);
+    expect(p.caps.supports_string_content).toBe(false);
+    expect(p.caps.supports_typed_content).toBe(false);
+    expect(p.effortLevels).toEqual([]); // tiers come from the model list, not props
+  });
+
+  it("projects n_ctx and modalities; drops template, card, and path", () => {
+    const p = basalt();
+    expect(p.n_ctx).toBe(163840);
+    expect(p.modalities).toEqual({ vision: true, video: true, audio: false });
+    expect(p.is_sleeping).toBe(false);
+    const serialized = JSON.stringify(p);
+    expect(serialized).not.toContain("chat_template");
+    expect(serialized).not.toContain("__media__");
+    expect(serialized).not.toContain("MEDIA-MARKER-SENTINEL");
+    expect(serialized).not.toContain("fixture template");
+    expect(serialized).not.toContain("fixture-card");
+    expect(serialized).not.toContain("fixture-model-path");
+  });
+
+  it("either tool flag alone satisfies supports_tools", () => {
+    expect(parseProps({ chat_template_caps: { supports_tool_calls: true } })!.caps.supports_tools).toBe(true);
+    expect(parseProps({ chat_template_caps: { supports_tools: true } })!.caps.supports_tools).toBe(true);
+    expect(
+      parseProps({ chat_template_caps: { supports_tools: false, supports_tool_calls: false } })!.caps
+        .supports_tools,
+    ).toBe(false);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Pure props-cache helpers
 // ---------------------------------------------------------------------------

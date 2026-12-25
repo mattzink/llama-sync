@@ -1,0 +1,93 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "basalt-think-27b",
+      "object": "model",
+      "created": 1790803842,
+      "owned_by": "basalt",
+      "source": "preset",
+      "status": { "value": "unloaded" },
+      "asleep": false,
+      "meta": { "n_ctx": 131072, "n_ctx_train": 262144 },
+      "context_length": 131072,
+      "architecture": {
+        "input_modalities": ["text", "image"],
+        "output_modalities": ["text"]
+      },
+      "reasoning": {
+        "supported_efforts": ["xhigh", "high", "low", "none"],
+        "default_effort": "high"
+      },
+      "kv": { "k_cache": "q8_0" },
+      "basalt": { "card": "fixture-card" },
+      "model_path": "fixture-model-path"
+    },
+    {
+      "id": "basalt-asleep-13b",
+      "object": "model",
+      "created": 1790803842,
+      "owned_by": "basalt",
+      "source": "preset",
+      "status": { "value": "loaded" },
+      "asleep": true,
+      "meta": { "n_ctx": 65536 },
+      "context_length": 65536,
+      "architecture": {
+        "input_modalities": ["text"],
+        "output_modalities": ["text"]
+      },
+      "reasoning": {
+        "supported_efforts": ["medium", "low", "none"],
+        "default_effort": "medium"
+      },
+      "kv": { "k_cache": "q8_0" },
+      "basalt": { "card": "fixture-card" }
+    },
+    {
+      "id": "basalt-loading-7b",
+      "object": "model",
+      "created": 1790803842,
+      "owned_by": "basalt",
+      "source": "preset",
+      "status": { "value": "loading" },
+      "asleep": false,
+      "meta": { "n_ctx": 32768 },
+      "context_length": 32768,
+      "architecture": {
+        "input_modalities": ["text"],
+        "output_modalities": ["text"]
+      },
+      "reasoning": {
+        "supported_efforts": ["high", "low"],
+        "default_effort": "high"
+      },
+      "kv": { "k_cache": "q8_0" },
+      "basalt": { "card": "fixture-card" }
+    },
+    {
+      "id": "basalt-failed-3b",
+      "object": "model",
+      "created": 1790803842,
+      "owned_by": "basalt",
+      "source": "preset",
+      "status": { "value": "failed", "error": "fixture load failure" },
+      "asleep": false,
+      "meta": { "n_ctx": 16384 },
+      "context_length": 16384,
+      "architecture": {
+        "input_modalities": ["text"],
+        "output_modalities": ["text"]
+      },
+      "reasoning": {
+        "supported_efforts": ["low", "none"],
+        "default_effort": "low"
+      },
+      "kv": { "k_cache": "q8_0" },
+      "basalt": { "card": "fixture-card" }
+    }
+  ],
+  "models": [
+    { "id": "top-level-ignored", "status": { "value": "loaded" } }
+  ]
+}

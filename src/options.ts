@@ -27,6 +27,8 @@
  * object is skipped entirely.
  */
 
+import type { EngineOption } from "./engines/types.js";
+
 export interface VariantInput {
   id: string;
   settings?: Record<string, unknown>;
@@ -60,12 +62,19 @@ export interface ModelDefaults {
 export interface ProviderOptions {
   /**
    * The service's base URL (http/https). The root form (no trailing /v1)
-   * is canonical — llama.cpp serves /props and /models/sse at the root —
-   * and a trailing /v1 is tolerated and stripped where needed. Null: the
+   * is canonical — /props and /models/sse are served at the root — and a
+   * trailing /v1 is tolerated and stripped where needed. Null: the
    * provider record's settings.baseURL (a user config entry) is the URL
    * source instead.
    */
   url: string | null;
+  /**
+   * Which backend engine the service runs. `auto` detects from each
+   * /models response (Basalt rows carry an `owned_by: "basalt"` /
+   * `reasoning` shape); `llamacpp` or `basalt` forces one when a proxy
+   * hides the markers or the detection must be deterministic.
+   */
+  engine: EngineOption;
   /**
    * Headers sent on the plugin's own requests — and, via the provider
    * record the plugin provisions, on OpenCode's chat requests too. E.g.
@@ -107,6 +116,7 @@ export interface Options extends ProviderOptions {
 
 export const BUILTIN_PROVIDER_OPTIONS: ProviderOptions = {
   url: null,
+  engine: "auto",
   headers: {},
   modelsPath: "/models",
   propsPath: "/props",
@@ -146,6 +156,8 @@ const isStrArray = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((x) => typeof x === "string");
 const isPropForUnloaded = (v: unknown): v is "never" | "autoload" =>
   v === "never" || v === "autoload";
+const isEngineOption = (v: unknown): v is EngineOption =>
+  v === "auto" || v === "llamacpp" || v === "basalt";
 
 /** A service base URL: http(s) with something after the scheme. */
 const isHttpUrl = (v: unknown): v is string =>
@@ -430,6 +442,7 @@ function resolveProvider(
 
   return {
     url: pick("url", isHttpUrl, BUILTIN_PROVIDER_OPTIONS.url),
+    engine: pick("engine", isEngineOption, BUILTIN_PROVIDER_OPTIONS.engine),
     headers: resolveHeaders(file["headers"], ctx["headers"]),
     modelsPath: pick("modelsPath", isString, BUILTIN_PROVIDER_OPTIONS.modelsPath),
     propsPath: pick("propsPath", isString, BUILTIN_PROVIDER_OPTIONS.propsPath),
