@@ -27,10 +27,17 @@ plugin also provisions each managed provider's registry record (the
 OpenAI-compatible package, an enabled activation, the service settings),
 so the providers need no `opencode.jsonc` entry at all (§7.1).
 
-OpenCode has built-in model discovery only for **Ollama**, **LM Studio**,
-and **vLLM**; for any other OpenAI-compatible runtime its documentation
-prescribes the custom-provider recipe with explicitly listed models. A
-plugin is the correct mechanism for llama.cpp and Basalt.
+OpenCode's built-in model discovery covers local **Ollama**, **LM
+Studio**, and **vLLM** providers, and config-driven gateway discovery
+(`providers.<id>.discovery` with the `openai`, `openrouter`, or
+`litellm` formats) that reads a gateway's model list and, for the latter
+two formats, the metadata the gateway reports. For llama.cpp the
+`openai` format yields model ids only (plus models.dev catalog metadata
+when an id matches); across all formats the native path requires a
+provider config entry, never calls `/props`, and has no engine-specific
+load status, SSE stream, persisted props, or per-model options and
+aliases. A plugin is the mechanism that supplies those for llama.cpp and
+Basalt.
 
 **Support scope:** any recent llama.cpp server (the b11277 generation —
 the builds that serve `GET /props` including `chat_template_caps`) in
@@ -510,7 +517,7 @@ Source-verified against b11277 (router `server_models` manager,
   chat/completions response streaming, not to this endpoint. A clean
   close (process exit) is observable from the client; a silent network
   drop is not. The Bun client stack embedded in the opencode binary
-  (Bun 1.4.4 in opencode 2.4.2) closes the idle SSE connection on a
+  (Bun 1.4.4 in opencode 2.6.7) closes the idle SSE connection on a
   steady cadence of roughly six minutes in live operation even though
   the router keeps its end open — events on the stream reset the idle
   clock, so a stream that is seeing events is not closed. The cadence
@@ -1058,6 +1065,11 @@ opencode core):
   SSE where the engine supports it — all of which the API-key middleware
   covers, §3.3), and they ride on OpenCode's chat requests through the
   same record.
+- A managed provider must not configure `discovery`: OpenCode's internal
+  gateway-discovery transform runs after the plugin's provider transform
+  and replaces each listed model's name, capabilities, and variants with
+  its own list values, and re-adds ids the plugin filtered out. The
+  plugin already supplies that provider's inventory (§1).
 
 **Startup window.** The activation stages are not strictly ordered
 against the plugin's first record read: on a brand-new install — and
@@ -1342,9 +1354,9 @@ against the b11944 line)
 - V2 docs (plugins guide, providers guide, models → aliases/variants):
   [opencode.ai/v2/docs](https://opencode.ai/v2/docs)
 - [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin)
-  SDK (pinned `2.4.2`) — the type definitions are the authoritative
+  SDK (pinned `2.6.7`) — the type definitions are the authoritative
   plugin API contract
-- [`anomalyco/opencode`](https://github.com/anomalyco/opencode) v2.4.2
+- [`anomalyco/opencode`](https://github.com/anomalyco/opencode) v2.6.7
   source — the plugin loader (`Host.resolve`, local-directory entry
   resolution) and the plugin supervisor (background activation,
   version-following entries' self-update)

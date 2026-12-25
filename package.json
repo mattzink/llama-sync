@@ -32,18 +32,18 @@
   "engines": {
     "node": ">=20"
   },
-  "packageManager": "pnpm@12.23.0",
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prepublishOnly": "pnpm typecheck && pnpm test"
   },
   "dependencies": {
-    "@opencode/plugin": "2.4.2"
+    "@opencode/plugin": "2.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "typescript": "^7.0.2",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "license": "MIT"

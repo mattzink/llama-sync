@@ -8,10 +8,14 @@ limits, capabilities, and thinking/reasoning **variants** — to OpenCode
 automatically. Add a preset on the service and it appears in `/models`
 without touching `opencode.jsonc`.
 
-OpenCode's built-in model discovery covers only Ollama, LM Studio, and
-vLLM; for any other OpenAI-compatible runtime its documentation
-prescribes the custom-provider recipe with models listed by hand. This
-plugin is the llama.cpp/Basalt version of that recipe, and it stays
+OpenCode has built-in model discovery for Ollama, LM Studio, and vLLM,
+and config-driven gateway discovery (`providers.<id>.discovery`, with
+`openai`, `openrouter`, and `litellm` formats) for model lists served
+by gateways. Gateway discovery reads only the model list — for a direct
+llama.cpp service the `openai` format yields served model IDs — and it
+does not call `/props`, track load state or the router's SSE stream, or
+carry per-model options and aliases. This plugin supplies the
+llama.cpp/Basalt inventory gateway discovery does not read, and it stays
 current while the service changes.
 
 ## What you get
@@ -141,6 +145,12 @@ source). The two forms compose:
 `providerID` key (the single-provider flat form from before the map) is
 still read as one provider's options, named by that key — no migration
 needed; the map form above is preferred.
+
+Do not add `discovery` to a managed provider's `providers.<id>` entry:
+OpenCode's gateway discovery runs after plugin transforms and overwrites
+each listed model's name, capabilities, and variants with its own
+list values, and it re-adds model ids the plugin filtered out. The
+plugin already supplies the live inventory for that provider.
 
 If models never appear, check the log:
 `no providers configured: options must map each provider id to its

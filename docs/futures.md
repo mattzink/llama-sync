@@ -17,10 +17,10 @@ the [README](../README.md) and
 and the live-verification harness, see
 [`testing.md`](testing.md).
 
-Endpoint and plugin-API facts are stated against llama.cpp **b11277**
+Endpoints and plugin-API facts are stated against llama.cpp **b11277**
 (commit `eae11d221`) and the pinned
 [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin)
-`2.4.2` type definitions; where a fact depends on a newer build, the
+`2.6.7` type definitions; where a fact depends on a newer build, the
 build is named (the structured reasoning-effort fields are stated
 against the b11944 line that added them).
 
@@ -67,27 +67,48 @@ nothing in the plugin code blocks on these items.
 
 ### 1.2 Upstream: OpenCode-native llama.cpp discovery
 
-The plugin's premise is that OpenCode's built-in model discovery covers
-only Ollama, LM Studio, and vLLM (design.md §1), so llama.cpp needs the
-custom-provider recipe with a plugin. Source-verified against the
-OpenCode source: those built-ins are internal provider plugins on a
-shared local-provider factory — one fixed provider ID per runtime, a
-default local origin, a background poll (30-second default) with
-last-good-on-failure inventory semantics, and a flat per-model mapping
-surface (id, name, family, tools, vision, context limit). The factory
-offers no variants, no aliases, no enabled policy, no persisted
-per-model state, and no event stream — its discovery callback has no
-plugin context, so a persistent connection does not fit the pattern.
+The plugin's premise is that OpenCode's built-in discovery does not
+supply llama.cpp's service-derived inventory (design.md §1), so
+llama.cpp needs a plugin. The built-in local providers (Ollama, LM
+Studio, vLLM) are internal provider plugins on a shared local-provider
+factory — one fixed provider ID per runtime, a default local origin, a
+background poll (30-second default) with last-good-on-failure inventory
+semantics, and a flat per-model mapping surface (id, name, family,
+tools, vision, context limit). The factory offers no variants, no
+aliases, no enabled policy, no persisted per-model state, and no event
+stream — its discovery callback has no plugin context, so a persistent
+connection does not fit the pattern.
+
+OpenCode 2.6.7 adds config-driven gateway discovery on a core plugin:
+`providers.<id>.discovery` with formats `openai`, `openrouter`, and
+`litellm`. The `openai` format reads model ids from a plain `/models`
+list (paged with `after` / `has_more`); `openrouter` and `litellm` also
+read the metadata those gateways report (limits, modalities, tools,
+reasoning efforts, cost), and `litellm` falls back from
+`/v1/model/info` to a plain `/models` list. All formats match a listed
+id against models.dev catalog entries where one exists. A llama.cpp
+service can be listed through the `openai` format, but that path
+publishes only ids: unknown ids get default capabilities (tools on,
+text input), no `/props`-derived limits or capabilities, no derived
+effort variants, no router load-state policy, no SSE-driven refresh,
+and no persisted props or per-model options and aliases. It also needs
+a `providers.<id>` config entry carrying `discovery`, and its provider
+transform runs in the internal post stage after user plugin transforms:
+enabling it on a provider `llama-sync` manages would have gateway
+discovery overwrite each listed model after the plugin maps it (name,
+capabilities, variants) and re-add ids the plugin excluded. The two
+surfaces do not compose.
 
 If OpenCode adds a native llama.cpp provider, the minimal form (the
 model list plus context and capability limits) is a small addition in
-the factory idiom, and the structured effort fields (design.md §6.2)
-make even the variant mapping a direct read on builds that carry them. A native
-implementation must handle two llama.cpp-specific hazards deliberately:
-a props call with `autoload` unset or true triggers a router load —
-LRU-evicting the active model at `max_instances: 1` (design.md §3.2) —
-and the `chat_template` in the props response is an LLM-context hazard
-that must not survive the parse boundary (design.md §3.2).
+the local-provider factory idiom, and the structured effort fields
+(design.md §6.2) make even the variant mapping a direct read on builds
+that carry them. A native implementation must handle two
+llama.cpp-specific hazards deliberately: a props call with `autoload`
+unset or true triggers a router load — LRU-evicting the active model at
+`max_instances: 1` (design.md §3.2) — and the `chat_template` in the
+props response is an LLM-context hazard that must not survive the parse
+boundary (design.md §3.2).
 
 What remains plugin-specific after native support: the persisted props
 cache that keeps derived values on unloaded models across restarts
@@ -116,6 +137,32 @@ publishing speed tiers changes what the picker shows — so adopting
 them needs an options-surface decision (per-model or global opt-in)
 in `src/map.ts`, not just a field mapping. Revisit when `model_speeds`
 stabilizes.
+
+### 1.4 Provider default reasoning variant
+
+`Model.Info.experimental.defaultVariant` names a variant id as the
+model's provider-declared default effort; the desktop picker starts at
+that variant when the user has no saved effort choice and otherwise
+falls back to `medium` when the model offers it. Basalt's model list
+already reports `reasoning.default_effort` per row (for example
+`"high"` or `"medium"`), which the mapping currently leaves unread
+(design.md §3.5); when it names one of the effort tiers derived from
+`reasoning.supported_efforts`, it is a direct source for the field.
+llama.cpp's `/props` exposes only the distinct effort levels (and the
+rejected set), not a default; the template's default lives in template
+text that the parse boundary discards (design.md §3.2), so a llama.cpp
+default could come only from an explicit option.
+
+Blockers: the field is marked experimental in the pinned type
+definitions ("may change without compatibility guarantees"); it is only
+valid when the reported default names one of the model's emitted
+variants, so it interacts with `variantReasoningEfforts`,
+`noThinkVariant`, `overrides`, and `extraVariants` (a removed variant
+must not leave a dangling default, and Basalt's `"none"` tier is
+represented by the `no-think` variant when `noThinkVariant` is on
+rather than a `"none"` variant id), and there is no option surface yet
+for an explicit llama.cpp default. No behavior change today —
+`reasoning.default_effort` stays unmapped.
 
 ## 2. Items awaiting a decision
 

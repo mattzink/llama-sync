@@ -92,7 +92,7 @@ the source of truth for *why* the code is shaped the way it is
   payload is never used as data.
 - **ESM imports require `.js` extensions**: all internal imports use the
   explicit `.js` suffix (TS source references `.js` not `.ts`).
-- **The plugin API contract**: `@opencode/plugin` (pinned `2.4.2`) —
+- **The plugin API contract**: `@opencode/plugin` (pinned `2.6.7`) —
   the installed type definitions are the authoritative plugin API
   contract. When in doubt about a `Model.Info` field, the loader's
   local-directory resolution, or the SSE router surface, check
